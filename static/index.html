@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sift</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="ambient ambient-a"></div>
+<div class="ambient ambient-b"></div>
+<div class="ambient ambient-c"></div>
+
+<header class="topbar glass">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9"></circle>
+        <path d="M12 3l4.2 7.2M21 12h-8.2M16.2 19.2L12 12M7.8 19.2L12 12M3 12h8.2M7.8 4.8L12 12"></path>
+        <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"></circle>
+      </svg>
+    </span>
+    <span class="wordmark">Sift</span>
+  </div>
+
+  <form class="folder-form" id="folderForm" autocomplete="off">
+    <span class="folder-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"></path>
+      </svg>
+    </span>
+    <input id="folderInput" type="text" placeholder="Paste a folder path to sift through…" spellcheck="false" aria-label="Folder path">
+    <button class="btn btn-ghost browse-btn" id="browseBtn" type="button">Browse</button>
+    <button class="btn btn-sky" id="scanBtn" type="submit">Scan</button>
+  </form>
+
+  <label class="sort-pill" title="Sort order">
+    <span class="sort-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11M4 12h8M4 17h5M17 5v14M14 16l3 3 3-3"></path></svg>
+    </span>
+    <select id="sortSelect" aria-label="Sort order">
+      <option value="date_desc">Newest</option>
+      <option value="date_asc">Oldest</option>
+      <option value="size_desc">Largest</option>
+      <option value="size_asc">Smallest</option>
+      <option value="name_asc">Name A-Z</option>
+    </select>
+    <span class="sort-chevron" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+    </span>
+  </label>
+
+  <nav class="tabs" id="tabs" aria-label="Views">
+    <button class="tab active" data-tab="sift" type="button">Sift <span class="badge" id="badgeSift">0</span></button>
+    <button class="tab" data-tab="bursts" type="button">Bursts <span class="badge" id="badgeBursts">0</span></button>
+    <button class="tab" data-tab="duplicates" type="button">Duplicates <span class="badge" id="badgeDuplicates">0</span></button>
+    <button class="tab" data-tab="grid" type="button">Grid <span class="badge" id="badgeGrid">0</span></button>
+    <button class="tab" data-tab="trash" type="button">Trash <span class="badge" id="badgeTrash">0</span></button>
+  </nav>
+</header>
+
+<div class="scan-progress-wrap">
+  <div class="scan-progress glass" id="scanProgress" role="status" aria-live="polite" hidden>
+    <div class="scan-progress-head">
+      <span class="scan-progress-stage" id="scanStage">Scanning</span>
+      <span class="scan-progress-count" id="scanCount">0 / 0</span>
+    </div>
+    <div class="scan-progress-track">
+      <div class="scan-progress-bar" id="scanBar"></div>
+    </div>
+  </div>
+</div>
+
+<main class="stage" id="stage">
+
+  <section class="tab-panel active" id="panel-sift" data-panel="sift">
+    <div class="viewer glass" id="viewer">
+      <div class="viewer-top">
+        <div class="pill-chip filename" id="siftFilename">No photo</div>
+        <div class="viewer-pills">
+          <span class="pill-chip subtle" id="siftSize">—</span>
+          <span class="pill-chip counter" id="siftCounter">0 of 0</span>
+        </div>
+      </div>
+      <div class="viewer-frame" id="viewerFrame">
+        <img id="siftImage" alt="">
+        <div class="viewer-spinner" id="siftSpinner"></div>
+        <div class="viewer-status" id="siftStatus"></div>
+        <div class="meta-overlay glass" id="siftMeta" hidden></div>
+      </div>
+      <div class="viewer-empty" id="siftEmpty">
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="5" width="18" height="14" rx="4"></rect>
+            <circle cx="9" cy="10.5" r="1.6"></circle>
+            <path d="M4 17l5-4 4 3 3-2 4 3"></path>
+          </svg>
+        </div>
+        <h2 id="siftEmptyTitle">Nothing to sift yet</h2>
+        <p id="siftEmptyText">Paste a folder path above and press Scan to start culling.</p>
+        <button class="btn btn-emerald empty-action" id="siftEmptyAction" type="button" hidden>Review Trash</button>
+      </div>
+    </div>
+
+    <div class="dock glass" id="siftDock">
+      <button class="dock-btn danger" data-action="trash" type="button">
+        <span class="dock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"></path></svg></span>
+        <span class="dock-label">Trash</span>
+        <span class="dock-keys"><kbd>←</kbd><kbd>D</kbd></span>
+      </button>
+      <button class="dock-btn undo" data-action="undo" type="button">
+        <span class="dock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"></path><path d="M4 9h10a6 6 0 010 12h-3"></path></svg></span>
+        <span class="dock-label">Undo</span>
+        <span class="dock-keys"><kbd>Z</kbd></span>
+      </button>
+      <button class="dock-btn warn" data-action="skip" type="button">
+        <span class="dock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"></path></svg></span>
+        <span class="dock-label">Skip</span>
+        <span class="dock-keys"><kbd>↓</kbd><kbd>S</kbd></span>
+      </button>
+      <button class="dock-btn keep" data-action="keep" type="button">
+        <span class="dock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"></path></svg></span>
+        <span class="dock-label">Keep</span>
+        <span class="dock-keys"><kbd>→</kbd><kbd>K</kbd></span>
+      </button>
+      <span class="dock-sep"></span>
+      <button class="dock-btn neutral" data-action="inspect" type="button">
+        <span class="dock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"></circle><path d="M20 20l-4.2-4.2M11 8v6M8 11h6"></path></svg></span>
+        <span class="dock-label">Inspect</span>
+        <span class="dock-keys"><kbd>Space</kbd></span>
+      </button>
+    </div>
+  </section>
+
+  <section class="tab-panel" id="panel-bursts" data-panel="bursts">
+    <div class="section-head glass burst-head">
+      <div>
+        <h2>Burst review</h2>
+        <p id="burstSummary">Scan a folder to find bursts of similar shots.</p>
+      </div>
+      <span class="pill-chip counter" id="burstCounter">Group 0 / 0</span>
+    </div>
+    <div class="burst-grid" id="burstGrid"></div>
+    <div class="empty-state" id="burstEmpty" hidden>
+      <h3>No bursts found</h3>
+      <p>Bursts appear when several similar shots are taken within seconds of each other.</p>
+    </div>
+  </section>
+
+  <section class="tab-panel" id="panel-duplicates" data-panel="duplicates">
+    <div class="section-head glass">
+      <div>
+        <h2>Duplicate sets</h2>
+        <p id="dupSummary">Scan a folder to find identical images by SHA-256.</p>
+      </div>
+      <button class="btn btn-coral" id="trashDuplicatesBtn" type="button">Trash All Duplicates (Keep First)</button>
+    </div>
+    <div class="dup-list" id="dupList"></div>
+    <div class="empty-state" id="dupEmpty" hidden>
+      <h3>No duplicates found</h3>
+      <p>Every image in this folder is unique.</p>
+    </div>
+  </section>
+
+  <section class="tab-panel" id="panel-grid" data-panel="grid">
+    <div class="grid-toolbar">
+      <div class="filters" id="gridFilters">
+        <button class="filter active" data-filter="all" type="button">All</button>
+        <button class="filter" data-filter="pending" type="button">Pending</button>
+        <button class="filter" data-filter="keep" type="button">Keep</button>
+        <button class="filter" data-filter="skip" type="button">Skip</button>
+        <button class="filter" data-filter="trash" type="button">Trash</button>
+      </div>
+      <div class="search-pill">
+        <span class="search-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"></circle><path d="M20 20l-4.2-4.2"></path></svg>
+        </span>
+        <input id="gridSearch" type="search" placeholder="Search filename…" aria-label="Search photos" spellcheck="false" autocomplete="off">
+      </div>
+    </div>
+    <div class="thumb-grid" id="gridWrap"></div>
+    <div class="empty-state" id="gridEmpty" hidden>
+      <h3>No photos here</h3>
+      <p>Try another filter or scan a folder.</p>
+    </div>
+    <div class="load-more-row">
+      <button class="btn btn-ghost" id="gridLoadMore" type="button" hidden>Load More</button>
+    </div>
+  </section>
+
+  <section class="tab-panel" id="panel-trash" data-panel="trash">
+    <div class="trash-summary glass">
+      <div class="trash-summary-text">
+        <span class="trash-eyebrow">Basket review</span>
+        <h2><span id="trashCount">0</span> items ready for the Recycle Bin</h2>
+        <p><span id="trashSize">0 MB</span> reclaimable</p>
+      </div>
+      <button class="btn btn-coral btn-lg" id="emptyTrashBtn" type="button">Move to Recycle Bin</button>
+    </div>
+    <div class="thumb-grid" id="trashWrap"></div>
+    <div class="empty-state" id="trashEmpty" hidden>
+      <h3>Trash is empty</h3>
+      <p>Photos you mark as Trash during Sift will show up here.</p>
+    </div>
+  </section>
+</main>
+
+<div class="dock glass" id="burstDock" hidden>
+  <button class="dock-btn keep" data-action="keepbest" type="button">
+    <span class="dock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"></path></svg></span>
+    <span class="dock-label">Keep Best</span>
+    <span class="dock-keys"><kbd>1</kbd><kbd>-</kbd><kbd>8</kbd></span>
+  </button>
+  <button class="dock-btn keep" data-action="keepall" type="button">
+    <span class="dock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"></path><path d="M4 19h16"></path></svg></span>
+    <span class="dock-label">Keep All</span>
+    <span class="dock-keys"><kbd>K</kbd></span>
+  </button>
+  <button class="dock-btn danger" data-action="trashall" type="button">
+    <span class="dock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"></path></svg></span>
+    <span class="dock-label">Trash All</span>
+    <span class="dock-keys"><kbd>D</kbd></span>
+  </button>
+  <button class="dock-btn warn" data-action="skip" type="button">
+    <span class="dock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"></path></svg></span>
+    <span class="dock-label">Skip Group</span>
+    <span class="dock-keys"><kbd>S</kbd></span>
+  </button>
+  <button class="dock-btn undo" data-action="undo" type="button">
+    <span class="dock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"></path><path d="M4 9h10a6 6 0 010 12h-3"></path></svg></span>
+    <span class="dock-label">Undo</span>
+    <span class="dock-keys"><kbd>Z</kbd></span>
+  </button>
+  <span class="dock-sep"></span>
+  <button class="dock-btn neutral" data-action="inspect" type="button">
+    <span class="dock-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"></circle><path d="M20 20l-4.2-4.2M11 8v6M8 11h6"></path></svg></span>
+    <span class="dock-label">Inspect</span>
+    <span class="dock-keys"><kbd>Space</kbd></span>
+  </button>
+</div>
+
+<div class="select-bar glass" id="selectBar" hidden>
+  <span class="select-count" id="selectCount">0 selected</span>
+  <button class="btn btn-emerald" id="keepSelectedBtn" type="button">Keep Selected</button>
+  <button class="btn btn-coral" id="trashSelectedBtn" type="button">Trash Selected</button>
+  <button class="btn btn-ghost" id="clearSelectedBtn" type="button">Clear</button>
+</div>
+
+<div class="lightbox" id="lightbox" hidden>
+  <div class="lightbox-backdrop" data-lb-close></div>
+  <div class="lightbox-panel glass">
+    <div class="lightbox-head">
+      <div class="lightbox-meta">
+        <span class="pill-chip filename" id="lbName">—</span>
+        <span class="pill-chip subtle" id="lbSize">—</span>
+        <span class="pill-chip counter" id="lbCounter">0 / 0</span>
+        <span class="pill-chip status-chip" id="lbStatus">pending</span>
+      </div>
+      <button class="icon-btn" id="lbClose" type="button" aria-label="Close inspection">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+      </button>
+    </div>
+    <div class="lightbox-stage" id="lbStage">
+      <img id="lbImage" alt="" draggable="false">
+      <div class="lb-spinner" id="lbSpinner"></div>
+      <button class="lb-nav prev" id="lbPrev" type="button" aria-label="Previous image">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg>
+      </button>
+      <button class="lb-nav next" id="lbNext" type="button" aria-label="Next image">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"></path></svg>
+      </button>
+      <div class="meta-overlay glass" id="lbMeta" hidden></div>
+    </div>
+    <div class="lightbox-dock glass">
+      <div class="zoom-group" id="lbZoom">
+        <button class="zoom-pill active" data-zoom="1" type="button">1x</button>
+        <button class="zoom-pill" data-zoom="2" type="button">2x</button>
+        <button class="zoom-pill" data-zoom="3" type="button">3x</button>
+      </div>
+      <span class="dock-sep"></span>
+      <button class="btn btn-emerald" id="lbRestore" type="button">Restore / Keep <kbd>R</kbd></button>
+      <button class="btn btn-coral" id="lbTrash" type="button">Move to Trash <kbd>D</kbd></button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="confirmModal" hidden>
+  <div class="modal-backdrop" data-modal-close></div>
+  <div class="modal-card glass" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"></path></svg>
+    </div>
+    <h3 id="modalTitle">Move to Recycle Bin?</h3>
+    <p id="modalText">These files will be moved to your system Recycle Bin.</p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="modalCancel" type="button">Cancel</button>
+      <button class="btn btn-coral" id="modalConfirm" type="button">Move to Recycle Bin</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,279 @@
+import sqlite3
+import time
+
+
+def get_conn(db_path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    return conn
+
+
+def init_db(db_path: str) -> None:
+    conn = get_conn(db_path)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS photos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                folder_root TEXT NOT NULL,
+                path TEXT UNIQUE NOT NULL,
+                filename TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                mtime REAL NOT NULL,
+                quick_hash TEXT,
+                sha256 TEXT,
+                status TEXT NOT NULL DEFAULT 'pending',
+                decided_at REAL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_photos_folder_status ON photos (folder_root, status)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_photos_folder_size ON photos (folder_root, size)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_photos_sha256 ON photos (sha256)"
+        )
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(photos)").fetchall()}
+        for column, column_type in (
+            ("taken_at", "REAL"),
+            ("width", "INTEGER"),
+            ("height", "INTEGER"),
+            ("dhash", "TEXT"),
+            ("burst_group", "INTEGER"),
+        ):
+            if column not in existing:
+                conn.execute(f"ALTER TABLE photos ADD COLUMN {column} {column_type}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_photos_folder_taken_at ON photos (folder_root, taken_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_photos_folder_burst_group ON photos (folder_root, burst_group)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def upsert_photos(conn, rows: list[tuple]) -> int:
+    if not rows:
+        return 0
+    before = conn.total_changes
+    conn.executemany(
+        """
+        INSERT OR IGNORE INTO photos (folder_root, path, filename, size, mtime)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        rows,
+    )
+    conn.commit()
+    return conn.total_changes - before
+
+
+SORT_ORDER = {
+    "date_desc": "COALESCE(taken_at, mtime) DESC, id DESC",
+    "date_asc": "COALESCE(taken_at, mtime) ASC, id ASC",
+    "size_desc": "size DESC, id DESC",
+    "size_asc": "size ASC, id ASC",
+    "name_asc": "filename COLLATE NOCASE ASC, id ASC",
+}
+
+
+def get_photos(
+    conn,
+    folder_root: str,
+    status: str = "pending",
+    limit: int = 60,
+    offset: int = 0,
+    sort: str = "date_desc",
+    search: str = "",
+) -> list[dict]:
+    where = ["folder_root = ?"]
+    params: list = [folder_root]
+    if status == "all":
+        where.append("status != 'deleted'")
+    else:
+        where.append("status = ?")
+        params.append(status)
+    term = (search or "").strip()
+    if term:
+        pattern = f"%{term.lower()}%"
+        where.append("(LOWER(filename) LIKE ? OR LOWER(path) LIKE ?)")
+        params.extend([pattern, pattern])
+    order = SORT_ORDER.get(sort, SORT_ORDER["date_desc"])
+    rows = conn.execute(
+        f"""
+        SELECT * FROM photos
+        WHERE {' AND '.join(where)}
+        ORDER BY {order}
+        LIMIT ? OFFSET ?
+        """,
+        [*params, limit, offset],
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_media_meta(conn, rows: list[tuple]) -> int:
+    if not rows:
+        return 0
+    cur = conn.executemany(
+        "UPDATE photos SET taken_at = ?, width = ?, height = ?, dhash = ? WHERE id = ?",
+        rows,
+    )
+    conn.commit()
+    return cur.rowcount
+
+
+def update_burst_groups(conn, folder_root: str, assignments: list[tuple[int | None, int]]) -> int:
+    if not assignments:
+        return 0
+    cur = conn.executemany(
+        "UPDATE photos SET burst_group = ? WHERE folder_root = ? AND id = ?",
+        [(group_id, folder_root, photo_id) for group_id, photo_id in assignments],
+    )
+    conn.commit()
+    return cur.rowcount
+
+
+def get_burst_groups(conn, folder_root: str) -> list[dict]:
+    groups = conn.execute(
+        """
+        SELECT burst_group FROM photos
+        WHERE folder_root = ? AND status != 'deleted' AND burst_group IS NOT NULL
+        GROUP BY burst_group
+        HAVING COUNT(*) >= 2
+           AND SUM(CASE WHEN status IN ('pending', 'skip') THEN 1 ELSE 0 END) >= 2
+        ORDER BY burst_group ASC
+        """,
+        (folder_root,),
+    ).fetchall()
+    result = []
+    for group in groups:
+        items = conn.execute(
+            """
+            SELECT * FROM photos
+            WHERE folder_root = ? AND status != 'deleted' AND burst_group = ?
+            ORDER BY COALESCE(taken_at, mtime) ASC, filename COLLATE NOCASE ASC, id ASC
+            """,
+            (folder_root, group["burst_group"]),
+        ).fetchall()
+        result.append(
+            {
+                "group_id": group["burst_group"],
+                "items": [dict(item) for item in items],
+            }
+        )
+    return result
+
+
+def get_photo_by_id(conn, photo_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def update_status(conn, photo_ids: list[int], status: str) -> int:
+    if not photo_ids:
+        return 0
+    placeholders = ",".join("?" for _ in photo_ids)
+    cur = conn.execute(
+        f"UPDATE photos SET status = ?, decided_at = ? WHERE id IN ({placeholders})",
+        [status, time.time(), *photo_ids],
+    )
+    conn.commit()
+    return cur.rowcount
+
+
+def get_stats(conn, folder_root: str) -> dict:
+    row = conn.execute(
+        """
+        SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+            COALESCE(SUM(CASE WHEN status = 'keep' THEN 1 ELSE 0 END), 0) AS keep,
+            COALESCE(SUM(CASE WHEN status = 'trash' THEN 1 ELSE 0 END), 0) AS trash,
+            COALESCE(SUM(CASE WHEN status = 'skip' THEN 1 ELSE 0 END), 0) AS skip,
+            COALESCE(SUM(CASE WHEN status = 'trash' THEN size ELSE 0 END), 0) AS trash_bytes
+        FROM photos
+        WHERE folder_root = ? AND status != 'deleted'
+        """,
+        (folder_root,),
+    ).fetchone()
+    dup_row = conn.execute(
+        """
+        SELECT COUNT(*) AS duplicate_groups_count FROM (
+            SELECT sha256 FROM photos
+            WHERE folder_root = ? AND status != 'deleted' AND sha256 IS NOT NULL
+            GROUP BY sha256
+            HAVING COUNT(*) > 1
+        )
+        """,
+        (folder_root,),
+    ).fetchone()
+    burst_row = conn.execute(
+        """
+        SELECT COUNT(*) AS burst_groups_count FROM (
+            SELECT burst_group FROM photos
+            WHERE folder_root = ? AND status != 'deleted' AND burst_group IS NOT NULL
+            GROUP BY burst_group
+            HAVING COUNT(*) >= 2
+               AND SUM(CASE WHEN status IN ('pending', 'skip') THEN 1 ELSE 0 END) >= 2
+        )
+        """,
+        (folder_root,),
+    ).fetchone()
+    return {
+        "total": row["total"],
+        "pending": row["pending"],
+        "keep": row["keep"],
+        "trash": row["trash"],
+        "skip": row["skip"],
+        "trash_bytes": row["trash_bytes"],
+        "duplicate_groups_count": dup_row["duplicate_groups_count"],
+        "burst_groups_count": burst_row["burst_groups_count"],
+    }
+
+
+def get_duplicate_groups(conn, folder_root: str) -> list[dict]:
+    groups = conn.execute(
+        """
+        SELECT sha256, MAX(size) AS size FROM photos
+        WHERE folder_root = ? AND status != 'deleted' AND sha256 IS NOT NULL
+        GROUP BY sha256
+        HAVING COUNT(*) > 1
+        ORDER BY sha256
+        """,
+        (folder_root,),
+    ).fetchall()
+    result = []
+    for group in groups:
+        items = conn.execute(
+            """
+            SELECT * FROM photos
+            WHERE folder_root = ? AND status != 'deleted' AND sha256 = ?
+            ORDER BY id ASC
+            """,
+            (folder_root, group["sha256"]),
+        ).fetchall()
+        result.append(
+            {
+                "sha256": group["sha256"],
+                "size": group["size"],
+                "items": [dict(item) for item in items],
+            }
+        )
+    return result
+
+
+def mark_deleted(conn, photo_ids: list[int]) -> int:
+    if not photo_ids:
+        return 0
+    placeholders = ",".join("?" for _ in photo_ids)
+    cur = conn.execute(
+        f"UPDATE photos SET status = 'deleted' WHERE id IN ({placeholders})",
+        list(photo_ids),
+    )
+    conn.commit()
+    return cur.rowcount

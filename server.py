@@ -1,0 +1,342 @@
+import io
+import os
+import subprocess
+import sys
+import threading
+from functools import lru_cache
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageOps
+from pydantic import BaseModel
+from send2trash import send2trash
+import uvicorn
+
+import db
+import scanner
+
+try:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+except Exception:
+    pass
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "sift.db")
+CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), ".sift_cache")
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+
+app = FastAPI()
+
+db.init_db(DB_PATH)
+os.makedirs(CACHE_DIR, exist_ok=True)
+
+scan_lock = threading.Lock()
+scan_state = {
+    "running": False,
+    "folder_root": "",
+    "stage": "idle",
+    "current": 0,
+    "total": 0,
+    "error": None,
+    "stats": None,
+}
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+class ScanRequest(BaseModel):
+    folder_path: str
+    recursive: bool = True
+
+
+class DecisionRequest(BaseModel):
+    folder_root: str
+    photo_ids: list[int]
+    status: str
+
+
+class EmptyTrashRequest(BaseModel):
+    folder_root: str
+
+
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
+
+@lru_cache(maxsize=96)
+def render_image(path: str, mtime: float, size_mode: str) -> tuple[bytes, str]:
+    with Image.open(path) as img:
+        img = ImageOps.exif_transpose(img)
+        img = img.convert("RGB")
+        if size_mode == "thumb":
+            img.thumbnail((420, 420))
+            quality = 80
+        else:
+            img.thumbnail((1800, 1800))
+            quality = 86
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality)
+        return buf.getvalue(), "image/jpeg"
+
+
+@app.post("/api/scan")
+def api_scan(req: ScanRequest):
+    if not os.path.isdir(req.folder_path):
+        raise HTTPException(status_code=400, detail="Folder not found")
+    folder_root = os.path.abspath(req.folder_path)
+    with scan_lock:
+        if scan_state["running"]:
+            raise HTTPException(status_code=409, detail="Scan already in progress")
+        scan_state.update(
+            {
+                "running": True,
+                "folder_root": folder_root,
+                "stage": "scanning",
+                "current": 0,
+                "total": 0,
+                "error": None,
+                "stats": None,
+            }
+        )
+
+    def progress_cb(stage: str, current: int, total: int) -> None:
+        with scan_lock:
+            scan_state["stage"] = stage
+            scan_state["current"] = current
+            scan_state["total"] = total
+
+    def worker() -> None:
+        try:
+            result = scanner.scan_folder(
+                folder_root,
+                DB_PATH,
+                recursive=req.recursive,
+                progress_cb=progress_cb,
+            )
+            with scan_lock:
+                scan_state["stats"] = result.get("stats")
+                scan_state["stage"] = "done"
+        except Exception as exc:
+            with scan_lock:
+                scan_state["error"] = str(exc)
+        finally:
+            with scan_lock:
+                scan_state["running"] = False
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"started": True, "folder_root": folder_root}
+
+
+@app.get("/api/scan/status")
+def api_scan_status():
+    with scan_lock:
+        state = dict(scan_state)
+        if isinstance(state.get("stats"), dict):
+            state["stats"] = dict(state["stats"])
+        return state
+
+
+@app.get("/api/stats")
+def api_stats(folder: str):
+    folder_root = os.path.abspath(folder)
+    conn = db.get_conn(DB_PATH)
+    try:
+        return db.get_stats(conn, folder_root)
+    finally:
+        conn.close()
+
+
+@app.get("/api/pick-folder")
+def api_pick_folder():
+    script = (
+        "import sys, tkinter as tk;"
+        "sys.stdout.reconfigure(encoding='utf-8');"
+        "from tkinter import filedialog;"
+        "root=tk.Tk();"
+        "root.withdraw();"
+        "root.attributes('-topmost', True);"
+        "root.update();"
+        "print(filedialog.askdirectory(), end='')"
+    )
+    kwargs = {}
+    if os.name == "nt":
+        flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flag:
+            kwargs["creationflags"] = flag
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            **kwargs,
+        )
+    except Exception:
+        return {"folder_path": ""}
+    if proc.returncode != 0:
+        return {"folder_path": ""}
+    return {"folder_path": (proc.stdout or "").strip()}
+
+
+@app.get("/api/photos")
+def api_photos(
+    folder: str,
+    status: str = "pending",
+    limit: int = 60,
+    offset: int = 0,
+    sort: str = "date_desc",
+    search: str = "",
+):
+    folder_root = os.path.abspath(folder)
+    conn = db.get_conn(DB_PATH)
+    try:
+        items = db.get_photos(
+            conn,
+            folder_root,
+            status=status,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            search=search,
+        )
+    finally:
+        conn.close()
+    return {"items": items}
+
+
+@app.get("/api/bursts")
+def api_bursts(folder: str):
+    folder_root = os.path.abspath(folder)
+    conn = db.get_conn(DB_PATH)
+    try:
+        groups = db.get_burst_groups(conn, folder_root)
+    finally:
+        conn.close()
+    return {"groups": groups}
+
+
+@app.post("/api/decision")
+def api_decision(req: DecisionRequest):
+    if req.status not in {"keep", "trash", "skip", "pending"}:
+        raise HTTPException(status_code=400, detail="Invalid status")
+    folder_root = os.path.abspath(req.folder_root)
+    conn = db.get_conn(DB_PATH)
+    try:
+        db.update_status(conn, req.photo_ids, req.status)
+        return db.get_stats(conn, folder_root)
+    finally:
+        conn.close()
+
+
+@app.get("/api/duplicates")
+def api_duplicates(folder: str):
+    folder_root = os.path.abspath(folder)
+    conn = db.get_conn(DB_PATH)
+    try:
+        groups = db.get_duplicate_groups(conn, folder_root)
+    finally:
+        conn.close()
+    return {"groups": groups}
+
+
+@app.get("/api/image/{photo_id}")
+def api_image(photo_id: int, size: Literal["preview", "thumb", "full"] = "preview"):
+    conn = db.get_conn(DB_PATH)
+    try:
+        photo = db.get_photo_by_id(conn, photo_id)
+    finally:
+        conn.close()
+    if photo is None or not os.path.isfile(photo["path"]):
+        raise HTTPException(status_code=404, detail="Image not found")
+    path = photo["path"]
+    if size == "thumb":
+        cache_path = os.path.join(
+            CACHE_DIR, f"{photo_id}_{int(photo['mtime'])}.jpg"
+        )
+        if os.path.isfile(cache_path):
+            return FileResponse(
+                cache_path,
+                media_type="image/jpeg",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        content, media_type = render_image(path, photo["mtime"], size)
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            tmp_path = f"{cache_path}.{threading.get_ident()}.tmp"
+            with open(tmp_path, "wb") as f:
+                f.write(content)
+            os.replace(tmp_path, cache_path)
+        except OSError:
+            pass
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    if size == "preview":
+        content, media_type = render_image(path, photo["mtime"], size)
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    if os.path.splitext(path)[1].lower() == ".heic":
+        with Image.open(path) as img:
+            img = ImageOps.exif_transpose(img)
+            img = img.convert("RGB")
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=92)
+            return Response(content=buf.getvalue(), media_type="image/jpeg")
+    return FileResponse(path)
+
+
+@app.post("/api/trash/empty")
+def api_trash_empty(req: EmptyTrashRequest):
+    folder_root = os.path.abspath(req.folder_root)
+    conn = db.get_conn(DB_PATH)
+    deleted_ids: list[int] = []
+    freed_bytes = 0
+    errors: list[str] = []
+    try:
+        rows = db.get_photos(conn, folder_root, status="trash", limit=1000000, offset=0)
+        for row in rows:
+            path = row["path"]
+            if not os.path.exists(path):
+                deleted_ids.append(row["id"])
+                continue
+            try:
+                size = os.path.getsize(path)
+                send2trash(path)
+                freed_bytes += size
+                deleted_ids.append(row["id"])
+            except Exception as exc:
+                errors.append(f"{path}: {exc}")
+        db.mark_deleted(conn, deleted_ids)
+    finally:
+        conn.close()
+    deleted_set = set(deleted_ids)
+    if deleted_set and os.path.isdir(CACHE_DIR):
+        for name in os.listdir(CACHE_DIR):
+            if not name.endswith(".jpg"):
+                continue
+            prefix = name.split("_", 1)[0]
+            if prefix.isdigit() and int(prefix) in deleted_set:
+                try:
+                    os.remove(os.path.join(CACHE_DIR, name))
+                except OSError:
+                    pass
+    return {
+        "deleted_count": len(deleted_ids),
+        "freed_bytes": freed_bytes,
+        "errors": errors,
+    }
+
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=8765)

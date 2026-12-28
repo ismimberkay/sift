@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+sift.db
+sift.db-wal
+sift.db-shm
+.sift_cache/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
