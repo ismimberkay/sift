@@ -1,5 +1,9 @@
 # Sift
 
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](#requirements)
+[![Local-Only](https://img.shields.io/badge/Local--Only-127.0.0.1-10B981)](#features)
+[![Release v0.1.0](https://img.shields.io/badge/Release-v0.1.0-2563EB)](#usage)
+
 <p align="center">
   <a href="https://berkaymanci.cloud/"><img src="https://img.shields.io/badge/WEB-berkaymanci.cloud-0F172A?style=for-the-badge&labelColor=1E293B" alt="berkaymanci.cloud" /></a>
   <a href="mailto:contact@berkaymanci.cloud"><img src="https://img.shields.io/badge/MAIL-contact%40berkaymanci.cloud-2563EB?style=for-the-badge&labelColor=1E293B" alt="contact@berkaymanci.cloud" /></a>
