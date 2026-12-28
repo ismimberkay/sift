@@ -2,7 +2,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](#requirements)
 [![Local-Only](https://img.shields.io/badge/Local--Only-127.0.0.1-10B981)](#features)
-[![Release v0.1.0](https://img.shields.io/badge/Release-v0.1.0-2563EB)](#usage)
+[![Release v0.2.0](https://img.shields.io/badge/Release-v0.2.0-2563EB)](#usage)
 
 <p align="center">
   <a href="https://berkaymanci.cloud/"><img src="https://img.shields.io/badge/WEB-berkaymanci.cloud-0F172A?style=for-the-badge&labelColor=1E293B" alt="berkaymanci.cloud" /></a>
@@ -11,9 +11,9 @@
 
 **A local photo culling web app that sorts large folders, detects exact duplicates, and clusters bursts—so you can review thousands of photos without leaving your keyboard.**
 
-Sift runs as a **FastAPI** server on `127.0.0.1:8765` with **SQLite** storage and a vanilla **HTML/CSS/JavaScript** interface. Image decoding, EXIF extraction, perceptual hashing, and thumbnails are computed locally with **Pillow**; no photo data leaves the machine.
+Sift runs as a local **FastAPI** server with **SQLite** storage and a vanilla **HTML/CSS/JavaScript** interface, wrapped in a native **pywebview** desktop window (or served in a browser on `127.0.0.1:8765`). Image decoding, EXIF extraction, perceptual hashing, and thumbnails are computed locally with **Pillow**; no photo data leaves the machine.
 
-> **Quick Start:** Run `pip install -r requirements.txt`, then `python server.py`, and open `http://127.0.0.1:8765`.
+> **Quick Start:** Download `Sift.exe` from [GitHub Releases](https://github.com/ismimberkay/sift/releases/latest) and run it directly on Windows, or run from source with `pip install -r requirements.txt` followed by `python desktop.py`.
 
 ---
 
@@ -26,17 +26,17 @@ Sift runs as a **FastAPI** server on `127.0.0.1:8765` with **SQLite** storage an
 * **Burst review:** Clusters photos taken within 20 seconds when the 64-bit dHash distance is at most 10 from the group anchor (or 8 from the previous photo), caps groups at 8 photos, and presents side-by-side previews with keys `1`-`8` to keep the best and trash the rest.
 * **Burst shortcuts and undo:** `K` keep all, `D` trash all, `S` skip group, `Z` restore the previous group and statuses, `Space` open the current group in the Lightbox.
 * **Metadata overlay:** Shows filename, dimensions, formatted size, capture date from EXIF `DateTimeOriginal` or `DateTime` (falling back to file mtime), and full path in Sift and Lightbox.
-* **Native folder picker:** The Browse button opens a tkinter directory dialog and starts a scan when a folder is chosen.
-* **Thumbnail cache:** Disk-cached thumbnails are stored in `.sift_cache` as `{photo_id}_{mtime}.jpg`; previews use an in-memory LRU cache of 96 rendered images.
+* **Native desktop window & folder picker:** `desktop.py` (and `Sift.exe`) opens Sift in a native **pywebview** window with an OS folder dialog; browser mode (`server.py`) falls back to tkinter for the Browse button.
+* **Thumbnail cache:** Disk-cached thumbnails are stored in `.sift_cache` as `{photo_id}_{mtime}.jpg` (under `%LOCALAPPDATA%\Sift` in `Sift.exe`, or the project directory from source); previews use an in-memory LRU cache of 96 rendered images.
 * **OS trash integration:** Emptying the Trash view moves files to the system Recycle Bin or trash via `send2trash` and removes their cached thumbnails.
 
 ---
 
 ## Usage
 
-1. Install dependencies with `pip install -r requirements.txt`.
-2. Start the server with `python server.py`.
-3. Open `http://127.0.0.1:8765` in a browser.
+1. **Windows executable:** Download `Sift.exe` from [GitHub Releases](https://github.com/ismimberkay/sift/releases/latest) and double-click to launch.
+2. **From source (desktop window):** Run `pip install -r requirements.txt`, then `python desktop.py`.
+3. **From source (browser):** Run `python server.py` and open `http://127.0.0.1:8765`.
 4. Paste a folder path and press Scan, or press Browse to pick a folder.
 5. In Sift, sort photos with `←` / `→` / `↓` and inspect with `Space`; press `I` or `↑` for metadata.
 6. Open Grid to filter, search, sort, and bulk-apply decisions.
@@ -48,10 +48,10 @@ Sift runs as a **FastAPI** server on `127.0.0.1:8765` with **SQLite** storage an
 
 ## Requirements
 
-* **Python 3.10 or newer.**
-* **Dependencies:** `fastapi`, `uvicorn`, `pillow`, `send2trash`, and `pillow-heif` (optional at runtime for HEIC files).
-* **tkinter** must be available in the Python installation for the Browse folder picker.
-* Write access to the project folder for `sift.db` and `.sift_cache`.
+* **Standalone binary:** Windows 10/11 (64-bit) with Edge WebView2 Runtime (built into Windows 10/11); no Python installation needed.
+* **From source:** **Python 3.10 or newer** with `fastapi`, `uvicorn`, `pillow`, `send2trash`, `pywebview`, and `pillow-heif` (optional at runtime for HEIC files).
+* **tkinter** is only needed when running browser mode (`server.py`) for the Browse folder picker.
+* Write access to `%LOCALAPPDATA%\Sift` (`Sift.exe`) or the project folder (source mode) for `sift.db` and `.sift_cache`.
 * **Windows, macOS, or Linux** with a desktop trash/recycle bin available to `send2trash`.
 
 ---

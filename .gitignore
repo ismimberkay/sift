@@ -9,3 +9,6 @@ sift.db-shm
 .idea/
 .DS_Store
 Thumbs.db
+build/
+dist/
+*.spec

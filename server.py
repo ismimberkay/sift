@@ -25,9 +25,19 @@ except Exception:
     pass
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "sift.db")
-CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), ".sift_cache")
-STATIC_DIR = os.path.join(BASE_DIR, "static")
+IS_FROZEN = getattr(sys, "frozen", False)
+RESOURCE_DIR = getattr(sys, "_MEIPASS", BASE_DIR) if IS_FROZEN else BASE_DIR
+DATA_DIR = (
+    os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Sift")
+    if IS_FROZEN
+    else BASE_DIR
+)
+os.makedirs(DATA_DIR, exist_ok=True)
+DB_PATH = os.path.join(DATA_DIR, "sift.db")
+CACHE_DIR = os.path.join(DATA_DIR, ".sift_cache")
+STATIC_DIR = os.path.join(RESOURCE_DIR, "static")
+
+folder_picker_cb = None
 
 app = FastAPI()
 
@@ -153,6 +163,13 @@ def api_stats(folder: str):
 
 @app.get("/api/pick-folder")
 def api_pick_folder():
+    if folder_picker_cb is not None:
+        try:
+            return {"folder_path": (folder_picker_cb() or "").strip()}
+        except Exception:
+            return {"folder_path": ""}
+    if IS_FROZEN:
+        return {"folder_path": ""}
     script = (
         "import sys, tkinter as tk;"
         "sys.stdout.reconfigure(encoding='utf-8');"
