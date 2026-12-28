@@ -5,7 +5,7 @@
   <a href="mailto:contact@berkaymanci.cloud"><img src="https://img.shields.io/badge/MAIL-contact%40berkaymanci.cloud-2563EB?style=for-the-badge&labelColor=1E293B" alt="contact@berkaymanci.cloud" /></a>
 </p>
 
-**A local photo culling web app that sorts large folders by keep, skip, and trash, finds exact duplicates, and picks the best shot from each burst.**
+**A local photo culling web app that sorts large folders, detects exact duplicates, and clusters bursts—so you can review thousands of photos without leaving your keyboard.**
 
 Sift runs as a **FastAPI** server on `127.0.0.1:8765` with **SQLite** storage and a vanilla **HTML/CSS/JavaScript** interface. Image decoding, EXIF extraction, perceptual hashing, and thumbnails are computed locally with **Pillow**; no photo data leaves the machine.
 
@@ -38,14 +38,14 @@ Sift runs as a **FastAPI** server on `127.0.0.1:8765` with **SQLite** storage an
 6. Open Grid to filter, search, sort, and bulk-apply decisions.
 7. Open Bursts to compare similar shots side by side and press `1`-`8` (or Keep Best) on the sharpest frame.
 8. Open Duplicates to review SHA-256 matches and trash extra copies.
-9. Open Trash and press Move to Recycle Bin to permanently clear marked files.
+9. Open Trash and press Move to Recycle Bin to move marked files to the system trash.
 
 ---
 
 ## Requirements
 
 * **Python 3.10 or newer.**
-* **Dependencies:** `fastapi`, `uvicorn`, `pillow`, `send2trash`, and optionally `pillow-heif` for HEIC files.
+* **Dependencies:** `fastapi`, `uvicorn`, `pillow`, `send2trash`, and `pillow-heif` (optional at runtime for HEIC files).
 * **tkinter** must be available in the Python installation for the Browse folder picker.
 * Write access to the project folder for `sift.db` and `.sift_cache`.
 * **Windows, macOS, or Linux** with a desktop trash/recycle bin available to `send2trash`.
