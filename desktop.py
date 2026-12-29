@@ -68,8 +68,9 @@ def main() -> None:
         min_size=(960, 640),
         background_color="#0B0D12",
     )
+    icon_path = os.path.join(server.STATIC_DIR, "sift.ico")
     try:
-        webview.start()
+        webview.start(icon=icon_path if os.path.isfile(icon_path) else None)
     finally:
         uvi_server.should_exit = True
         os._exit(0)
