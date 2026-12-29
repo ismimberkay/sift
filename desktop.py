@@ -1,5 +1,6 @@
 import os
 import socket
+import sys
 import threading
 import time
 
@@ -20,14 +21,15 @@ def _pick_port(preferred: int = 8765) -> int:
     return preferred
 
 
-def _wait_for_server(port: int, timeout: float = 10.0) -> None:
+def _wait_for_server(port: int, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.settimeout(0.2)
             if s.connect_ex(("127.0.0.1", port)) == 0:
-                return
+                return True
         time.sleep(0.05)
+    return False
 
 
 def _pick_folder() -> str:
@@ -58,7 +60,10 @@ def main() -> None:
 
     thread = threading.Thread(target=uvi_server.run, daemon=True)
     thread.start()
-    _wait_for_server(port)
+    if not _wait_for_server(port):
+        uvi_server.should_exit = True
+        print(f"Sift server failed to start on port {port}", file=sys.stderr)
+        sys.exit(1)
 
     webview.create_window(
         "Sift",
@@ -73,6 +78,7 @@ def main() -> None:
         webview.start(icon=icon_path if os.path.isfile(icon_path) else None)
     finally:
         uvi_server.should_exit = True
+        thread.join(timeout=3.0)
         os._exit(0)
 
 

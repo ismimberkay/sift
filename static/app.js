@@ -27,6 +27,7 @@ const state = {
   trash: { items: [], loading: false, token: 0 },
   lb: { list: [], index: 0, zoom: 1, panX: 0, panY: 0, panning: false, sx: 0, sy: 0, ox: 0, oy: 0, source: "grid", moved: false, deciding: false },
   modalOpen: false,
+  update: { version: "1.0.0", checking: false, open: false, data: null },
   toastTimer: null,
   scanTimer: null
 };
@@ -890,9 +891,14 @@ function inspectBurst() {
 
 function burstKey(event) {
   const b = state.burst;
+  const key = event.key;
+  if (key === "z" || key === "Z") {
+    event.preventDefault();
+    burstUndo();
+    return;
+  }
   const group = currentBurstGroup();
   if (!group) return;
-  const key = event.key;
   const digitMatch = event.code ? /^Digit([1-8])$/.exec(event.code) : null;
   if (digitMatch) {
     event.preventDefault();
@@ -909,9 +915,6 @@ function burstKey(event) {
   } else if (key === "s" || key === "S") {
     event.preventDefault();
     burstBulk("skip");
-  } else if (key === "z" || key === "Z") {
-    event.preventDefault();
-    burstUndo();
   } else if (key === " " || event.code === "Space") {
     event.preventDefault();
     inspectBurst();
@@ -1032,7 +1035,7 @@ async function trashAllDuplicates() {
     }));
     state.undo = state.undo.filter((u) => !ids.includes(u.photo.id));
     await loadDuplicates();
-    if (state.tab === "sift") resetSift();
+    resetSift();
     toast(`Moved ${ids.length} duplicates to Trash`, "success");
   } catch (err) {
     toast(`Failed: ${err.message}`, "error");
@@ -1084,7 +1087,7 @@ async function loadGrid(reset) {
     g.items = reset ? items : g.items.concat(items);
     g.offset = g.items.length;
     const total = gridTotalFor(g.filter);
-    g.hasMore = items.length > 0 && (total > 0 ? g.items.length < total : items.length === GRID_PAGE);
+    g.hasMore = items.length === GRID_PAGE && (g.search ? true : (total === 0 || g.items.length < total));
     if (reset) renderGrid();
     else appendGridCards(items, g.items.length - items.length);
   } catch (err) {
@@ -1226,6 +1229,10 @@ async function gridBulk(status) {
       g.items.forEach((p) => {
         if (idSet.has(p.id)) p.status = "keep";
       });
+      if (g.filter !== "all" && g.filter !== "keep") {
+        g.items = g.items.filter((p) => !idSet.has(p.id));
+        g.offset = g.items.length;
+      }
     } else {
       g.items.forEach((p) => {
         if (idSet.has(p.id)) p.status = "trash";
@@ -1234,9 +1241,9 @@ async function gridBulk(status) {
         g.items = g.items.filter((p) => !idSet.has(p.id));
         g.offset = g.items.length;
       }
-      state.undo = state.undo.filter((u) => !idSet.has(u.photo.id));
-      if (state.tab === "sift") resetSift();
     }
+    state.undo = state.undo.filter((u) => !idSet.has(u.photo.id));
+    resetSift();
     const n = ids.length;
     g.selected.clear();
     g.anchor = null;
@@ -1276,11 +1283,14 @@ async function loadTrash() {
 function renderTrash() {
   const wrap = $("trashWrap");
   const items = state.trash.items;
-  const bytes = items.reduce((sum, p) => sum + (p.size || 0), 0);
-  $("trashCount").textContent = items.length;
+  const count = state.stats.trash > 0 ? state.stats.trash : items.length;
+  const bytes = state.stats.trashBytes > 0
+    ? state.stats.trashBytes
+    : items.reduce((sum, p) => sum + (p.size || 0), 0);
+  $("trashCount").textContent = count;
   $("trashSize").textContent = `${fmtReclaim(bytes)} reclaimable`;
-  $("emptyTrashBtn").disabled = items.length === 0;
-  $("trashEmpty").hidden = !(items.length === 0 && !!state.folder);
+  $("emptyTrashBtn").disabled = count === 0;
+  $("trashEmpty").hidden = !(count === 0 && !!state.folder);
   wrap.innerHTML = items.map((p, i) => {
     const base = cardMarkup(p, i, false);
     return base.replace(
@@ -1329,9 +1339,12 @@ async function restoreFromTrash(id) {
 
 function openTrashModal() {
   const items = state.trash.items;
-  if (!items.length) return;
-  const bytes = items.reduce((sum, p) => sum + (p.size || 0), 0);
-  $("modalTitle").textContent = `Move ${items.length} ${items.length === 1 ? "item" : "items"} to the Recycle Bin?`;
+  const count = state.stats.trash > 0 ? state.stats.trash : items.length;
+  if (!count) return;
+  const bytes = state.stats.trashBytes > 0
+    ? state.stats.trashBytes
+    : items.reduce((sum, p) => sum + (p.size || 0), 0);
+  $("modalTitle").textContent = `Move ${count} ${count === 1 ? "item" : "items"} to the Recycle Bin?`;
   $("modalText").textContent = `${fmtReclaim(bytes)} will be freed. You can still recover these files from your system Recycle Bin.`;
   state.modalOpen = true;
   $("confirmModal").hidden = false;
@@ -1663,6 +1676,11 @@ function onKeyDown(event) {
     lbKey(event);
     return;
   }
+  if (state.update.open && event.key === "Escape") {
+    event.preventDefault();
+    closeUpdatePopover();
+    return;
+  }
   if (state.tab === "bursts") {
     burstKey(event);
     return;
@@ -1763,6 +1781,97 @@ function bindLightbox() {
   });
 }
 
+async function loadAppVersion() {
+  try {
+    const data = await api("/api/version");
+    if (data && typeof data.version === "string" && data.version.trim()) {
+      state.update.version = data.version.trim().replace(/^[vV]/, "");
+      $("appVersionText").textContent = `v${state.update.version}`;
+    }
+  } catch (err) {}
+}
+
+function closeUpdatePopover() {
+  state.update.open = false;
+  $("updatePopover").hidden = true;
+  $("updateCheckBtn").setAttribute("aria-expanded", "false");
+}
+
+function fmtPublishedDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  return `Published ${d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}`;
+}
+
+function renderUpdatePopover(data) {
+  const pop = $("updatePopover");
+  const status = (data && data.status) || "error";
+  const titles = {
+    up_to_date: "Up to date",
+    update_available: "Update available",
+    no_release: "No release yet",
+    error: "Update check failed"
+  };
+  pop.className = `update-popover glass ${status}`;
+  $("updateTitle").textContent = titles[status] || "Updates";
+  $("updateMessage").textContent = (data && data.message) || "Unable to check for updates.";
+  const metaText = status === "update_available" ? fmtPublishedDate(data && data.publishedAt) : "";
+  const metaEl = $("updateMeta");
+  metaEl.textContent = metaText;
+  metaEl.hidden = !metaText;
+  const hasUrl = status === "update_available" && Boolean(data && data.releaseUrl);
+  $("updateActions").hidden = !hasUrl;
+  $("updateCheckBtn").classList.toggle("has-update", status === "update_available");
+  $("updateDot").hidden = status !== "update_available";
+  $("updateCheckBtn").title = status === "update_available" && data.latestVersion
+    ? `Update available: v${data.latestVersion}`
+    : "Check for updates";
+  state.update.open = true;
+  pop.hidden = false;
+  $("updateCheckBtn").setAttribute("aria-expanded", "true");
+}
+
+async function checkForUpdates() {
+  if (state.update.checking) return;
+  const btn = $("updateCheckBtn");
+  state.update.checking = true;
+  btn.disabled = true;
+  btn.classList.add("checking");
+  try {
+    const data = await api("/api/check-updates");
+    state.update.data = data;
+    if (data && typeof data.currentVersion === "string" && data.currentVersion.trim()) {
+      state.update.version = data.currentVersion.trim().replace(/^[vV]/, "");
+      $("appVersionText").textContent = `v${state.update.version}`;
+    }
+    renderUpdatePopover(data);
+  } catch (err) {
+    renderUpdatePopover({
+      status: "error",
+      message: err && err.message ? err.message : "Could not check for updates."
+    });
+  } finally {
+    state.update.checking = false;
+    btn.disabled = false;
+    btn.classList.remove("checking");
+  }
+}
+
+async function openUpdateRelease() {
+  const url = state.update.data && state.update.data.releaseUrl;
+  if (!url) return;
+  const btn = $("updateDownloadBtn");
+  btn.disabled = true;
+  try {
+    await postJSON("/api/open-release", { url });
+  } catch (err) {
+    toast(`Could not open release page: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function browseFolder() {
   const btn = $("browseBtn");
   if (btn.disabled || $("scanBtn").disabled) return;
@@ -1805,6 +1914,14 @@ function bindEvents() {
   });
 
   $("browseBtn").addEventListener("click", browseFolder);
+
+  $("updateCheckBtn").addEventListener("click", checkForUpdates);
+  $("updateCloseBtn").addEventListener("click", closeUpdatePopover);
+  $("updateDownloadBtn").addEventListener("click", openUpdateRelease);
+  document.addEventListener("click", (event) => {
+    if (!state.update.open) return;
+    if (!$("updateWrap").contains(event.target)) closeUpdatePopover();
+  });
 
   $("sortSelect").addEventListener("change", () => {
     applySort($("sortSelect").value);
@@ -1912,6 +2029,7 @@ function init() {
   renderDuplicates();
   updateLoadMore(false);
   syncDock();
+  loadAppVersion();
   const saved = (localStorage.getItem(STORAGE_KEY) || "").trim();
   if (saved) loadFolder(saved);
   resumeScanIfRunning();

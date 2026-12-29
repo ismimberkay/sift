@@ -3,15 +3,16 @@ import time
 
 
 def get_conn(db_path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout = 30000")
     return conn
 
 
 def init_db(db_path: str) -> None:
     conn = get_conn(db_path)
     try:
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS photos (
@@ -64,8 +65,21 @@ def upsert_photos(conn, rows: list[tuple]) -> int:
     before = conn.total_changes
     conn.executemany(
         """
-        INSERT OR IGNORE INTO photos (folder_root, path, filename, size, mtime)
+        INSERT INTO photos (folder_root, path, filename, size, mtime)
         VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(path) DO UPDATE SET
+            folder_root = excluded.folder_root,
+            filename = excluded.filename,
+            size = excluded.size,
+            mtime = excluded.mtime,
+            status = CASE WHEN photos.status = 'deleted' THEN 'pending' ELSE photos.status END,
+            quick_hash = CASE WHEN photos.size != excluded.size OR photos.mtime != excluded.mtime THEN NULL ELSE photos.quick_hash END,
+            sha256 = CASE WHEN photos.size != excluded.size OR photos.mtime != excluded.mtime THEN NULL ELSE photos.sha256 END,
+            dhash = CASE WHEN photos.size != excluded.size OR photos.mtime != excluded.mtime THEN NULL ELSE photos.dhash END,
+            taken_at = CASE WHEN photos.size != excluded.size OR photos.mtime != excluded.mtime THEN NULL ELSE photos.taken_at END,
+            width = CASE WHEN photos.size != excluded.size OR photos.mtime != excluded.mtime THEN NULL ELSE photos.width END,
+            height = CASE WHEN photos.size != excluded.size OR photos.mtime != excluded.mtime THEN NULL ELSE photos.height END,
+            burst_group = CASE WHEN photos.size != excluded.size OR photos.mtime != excluded.mtime THEN NULL ELSE photos.burst_group END
         """,
         rows,
     )
@@ -174,14 +188,21 @@ def get_photo_by_id(conn, photo_id: int) -> dict | None:
     return dict(row) if row is not None else None
 
 
-def update_status(conn, photo_ids: list[int], status: str) -> int:
+def update_status(
+    conn,
+    photo_ids: list[int],
+    status: str,
+    folder_root: str | None = None,
+) -> int:
     if not photo_ids:
         return 0
     placeholders = ",".join("?" for _ in photo_ids)
-    cur = conn.execute(
-        f"UPDATE photos SET status = ?, decided_at = ? WHERE id IN ({placeholders})",
-        [status, time.time(), *photo_ids],
-    )
+    sql = f"UPDATE photos SET status = ?, decided_at = ? WHERE id IN ({placeholders})"
+    params: list = [status, time.time(), *photo_ids]
+    if folder_root is not None:
+        sql += " AND folder_root = ?"
+        params.append(folder_root)
+    cur = conn.execute(sql, params)
     conn.commit()
     return cur.rowcount
 

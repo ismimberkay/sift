@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import threading
+import webbrowser
 from functools import lru_cache
 from typing import Literal
 
@@ -16,6 +17,7 @@ import uvicorn
 
 import db
 import scanner
+import updater
 
 try:
     import pillow_heif
@@ -71,6 +73,29 @@ class DecisionRequest(BaseModel):
 
 class EmptyTrashRequest(BaseModel):
     folder_root: str
+
+
+class OpenReleaseRequest(BaseModel):
+    url: str
+
+
+@app.get("/api/version")
+def api_version():
+    return {"version": updater.APP_VERSION, "repo": updater.DEFAULT_GITHUB_REPO}
+
+
+@app.get("/api/check-updates")
+def api_check_updates():
+    return updater.check_for_updates()
+
+
+@app.post("/api/open-release")
+def api_open_release(req: OpenReleaseRequest):
+    safe_url = updater.sanitize_release_url(req.url)
+    if not safe_url:
+        raise HTTPException(status_code=400, detail="Invalid release URL")
+    opened = webbrowser.open(safe_url)
+    return {"opened": bool(opened), "url": safe_url}
 
 
 @app.get("/")
@@ -245,7 +270,7 @@ def api_decision(req: DecisionRequest):
     folder_root = os.path.abspath(req.folder_root)
     conn = db.get_conn(DB_PATH)
     try:
-        db.update_status(conn, req.photo_ids, req.status)
+        db.update_status(conn, req.photo_ids, req.status, folder_root=folder_root)
         return db.get_stats(conn, folder_root)
     finally:
         conn.close()
@@ -282,34 +307,47 @@ def api_image(photo_id: int, size: Literal["preview", "thumb", "full"] = "previe
                 media_type="image/jpeg",
                 headers={"Cache-Control": "public, max-age=86400"},
             )
-        content, media_type = render_image(path, photo["mtime"], size)
+        try:
+            content, media_type = render_image(path, photo["mtime"], size)
+        except (OSError, Image.UnidentifiedImageError, ValueError):
+            raise HTTPException(status_code=422, detail="Unreadable image")
+        tmp_path = f"{cache_path}.{threading.get_ident()}.tmp"
         try:
             os.makedirs(CACHE_DIR, exist_ok=True)
-            tmp_path = f"{cache_path}.{threading.get_ident()}.tmp"
             with open(tmp_path, "wb") as f:
                 f.write(content)
             os.replace(tmp_path, cache_path)
         except OSError:
-            pass
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
         return Response(
             content=content,
             media_type=media_type,
             headers={"Cache-Control": "public, max-age=86400"},
         )
     if size == "preview":
-        content, media_type = render_image(path, photo["mtime"], size)
+        try:
+            content, media_type = render_image(path, photo["mtime"], size)
+        except (OSError, Image.UnidentifiedImageError, ValueError):
+            raise HTTPException(status_code=422, detail="Unreadable image")
         return Response(
             content=content,
             media_type=media_type,
             headers={"Cache-Control": "public, max-age=86400"},
         )
     if os.path.splitext(path)[1].lower() == ".heic":
-        with Image.open(path) as img:
-            img = ImageOps.exif_transpose(img)
-            img = img.convert("RGB")
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=92)
-            return Response(content=buf.getvalue(), media_type="image/jpeg")
+        try:
+            with Image.open(path) as img:
+                img = ImageOps.exif_transpose(img)
+                img = img.convert("RGB")
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=92)
+                return Response(content=buf.getvalue(), media_type="image/jpeg")
+        except (OSError, Image.UnidentifiedImageError, ValueError):
+            raise HTTPException(status_code=422, detail="Unreadable image")
     return FileResponse(path)
 
 
