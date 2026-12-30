@@ -103,19 +103,34 @@ def index():
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 
-@lru_cache(maxsize=96)
-def render_image(path: str, mtime: float, size_mode: str) -> tuple[bytes, str]:
+def _render_thumb(path: str) -> tuple[bytes, str]:
     with Image.open(path) as img:
+        try:
+            img.draft("RGB", (420, 420))
+        except Exception:
+            pass
         img = ImageOps.exif_transpose(img)
-        img = img.convert("RGB")
-        if size_mode == "thumb":
-            img.thumbnail((420, 420))
-            quality = 80
-        else:
-            img.thumbnail((1800, 1800))
-            quality = 86
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        img.thumbnail((420, 420))
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=quality)
+        img.save(buf, format="JPEG", quality=80)
+        return buf.getvalue(), "image/jpeg"
+
+
+@lru_cache(maxsize=128)
+def render_preview(path: str, mtime: float) -> tuple[bytes, str]:
+    with Image.open(path) as img:
+        try:
+            img.draft("RGB", (1800, 1800))
+        except Exception:
+            pass
+        img = ImageOps.exif_transpose(img)
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        img.thumbnail((1800, 1800))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=86)
         return buf.getvalue(), "image/jpeg"
 
 
@@ -253,14 +268,17 @@ def api_photos(
 
 
 @app.get("/api/bursts")
-def api_bursts(folder: str):
+def api_bursts(folder: str, limit: int = 30, offset: int = 0):
     folder_root = os.path.abspath(folder)
+    safe_limit = max(1, min(limit, 200))
+    safe_offset = max(0, offset)
     conn = db.get_conn(DB_PATH)
     try:
-        groups = db.get_burst_groups(conn, folder_root)
+        return db.get_burst_groups_page(
+            conn, folder_root, limit=safe_limit, offset=safe_offset
+        )
     finally:
         conn.close()
-    return {"groups": groups}
 
 
 @app.post("/api/decision")
@@ -277,14 +295,29 @@ def api_decision(req: DecisionRequest):
 
 
 @app.get("/api/duplicates")
-def api_duplicates(folder: str):
+def api_duplicates(folder: str, limit: int = 30, offset: int = 0):
     folder_root = os.path.abspath(folder)
+    safe_limit = max(1, min(limit, 200))
+    safe_offset = max(0, offset)
     conn = db.get_conn(DB_PATH)
     try:
-        groups = db.get_duplicate_groups(conn, folder_root)
+        return db.get_duplicate_groups_page(
+            conn, folder_root, limit=safe_limit, offset=safe_offset
+        )
     finally:
         conn.close()
-    return {"groups": groups}
+
+
+@app.post("/api/duplicates/trash-all")
+def api_duplicates_trash_all(req: EmptyTrashRequest):
+    folder_root = os.path.abspath(req.folder_root)
+    conn = db.get_conn(DB_PATH)
+    try:
+        moved_count = db.trash_all_duplicates(conn, folder_root)
+        stats = db.get_stats(conn, folder_root)
+    finally:
+        conn.close()
+    return {"moved_count": moved_count, "stats": stats}
 
 
 @app.get("/api/image/{photo_id}")
@@ -308,7 +341,7 @@ def api_image(photo_id: int, size: Literal["preview", "thumb", "full"] = "previe
                 headers={"Cache-Control": "public, max-age=86400"},
             )
         try:
-            content, media_type = render_image(path, photo["mtime"], size)
+            content, media_type = _render_thumb(path)
         except (OSError, Image.UnidentifiedImageError, ValueError):
             raise HTTPException(status_code=422, detail="Unreadable image")
         tmp_path = f"{cache_path}.{threading.get_ident()}.tmp"
@@ -330,7 +363,7 @@ def api_image(photo_id: int, size: Literal["preview", "thumb", "full"] = "previe
         )
     if size == "preview":
         try:
-            content, media_type = render_image(path, photo["mtime"], size)
+            content, media_type = render_preview(path, photo["mtime"])
         except (OSError, Image.UnidentifiedImageError, ValueError):
             raise HTTPException(status_code=422, detail="Unreadable image")
         return Response(

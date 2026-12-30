@@ -6,6 +6,9 @@ def get_conn(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA temp_store = MEMORY")
+    conn.execute("PRAGMA cache_size = -32000")
     return conn
 
 
@@ -53,6 +56,21 @@ def init_db(db_path: str) -> None:
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_photos_folder_burst_group ON photos (folder_root, burst_group)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_photos_folder_status_size ON photos (folder_root, status, size DESC, id DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_photos_folder_status_taken ON photos (folder_root, status, taken_at DESC, mtime DESC, id DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_photos_folder_status_name ON photos (folder_root, status, filename COLLATE NOCASE, id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_photos_folder_sha256_active ON photos (folder_root, sha256) WHERE sha256 IS NOT NULL AND status != 'deleted'"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_photos_folder_burst_active ON photos (folder_root, burst_group, status) WHERE burst_group IS NOT NULL AND status != 'deleted'"
         )
         conn.commit()
     finally:
@@ -152,35 +170,69 @@ def update_burst_groups(conn, folder_root: str, assignments: list[tuple[int | No
     return cur.rowcount
 
 
-def get_burst_groups(conn, folder_root: str) -> list[dict]:
-    groups = conn.execute(
+def get_burst_groups_page(
+    conn,
+    folder_root: str,
+    limit: int | None = None,
+    offset: int = 0,
+) -> dict:
+    total = conn.execute(
         """
+        SELECT COUNT(*) FROM (
+            SELECT burst_group FROM photos
+            WHERE folder_root = ? AND status != 'deleted' AND burst_group IS NOT NULL
+            GROUP BY burst_group
+            HAVING COUNT(*) >= 2
+               AND SUM(CASE WHEN status IN ('pending', 'skip') THEN 1 ELSE 0 END) >= 2
+        )
+        """,
+        (folder_root,),
+    ).fetchone()[0]
+
+    sql = """
         SELECT burst_group FROM photos
         WHERE folder_root = ? AND status != 'deleted' AND burst_group IS NOT NULL
         GROUP BY burst_group
         HAVING COUNT(*) >= 2
            AND SUM(CASE WHEN status IN ('pending', 'skip') THEN 1 ELSE 0 END) >= 2
         ORDER BY burst_group ASC
+    """
+    params: list = [folder_root]
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+
+    group_rows = conn.execute(sql, params).fetchall()
+    group_ids = [row["burst_group"] for row in group_rows]
+    if not group_ids:
+        return {"groups": [], "total": total, "offset": offset, "has_more": False}
+
+    placeholders = ",".join("?" for _ in group_ids)
+    item_rows = conn.execute(
+        f"""
+        SELECT * FROM photos
+        WHERE folder_root = ? AND status != 'deleted' AND burst_group IN ({placeholders})
+        ORDER BY burst_group ASC, COALESCE(taken_at, mtime) ASC, filename COLLATE NOCASE ASC, id ASC
         """,
-        (folder_root,),
+        [folder_root, *group_ids],
     ).fetchall()
-    result = []
-    for group in groups:
-        items = conn.execute(
-            """
-            SELECT * FROM photos
-            WHERE folder_root = ? AND status != 'deleted' AND burst_group = ?
-            ORDER BY COALESCE(taken_at, mtime) ASC, filename COLLATE NOCASE ASC, id ASC
-            """,
-            (folder_root, group["burst_group"]),
-        ).fetchall()
-        result.append(
-            {
-                "group_id": group["burst_group"],
-                "items": [dict(item) for item in items],
-            }
-        )
-    return result
+
+    grouped: dict[int, list[dict]] = {gid: [] for gid in group_ids}
+    for item in item_rows:
+        grouped[item["burst_group"]].append(dict(item))
+
+    groups = [{"group_id": gid, "items": grouped[gid]} for gid in group_ids if grouped[gid]]
+    has_more = limit is not None and (offset + len(group_ids) < total)
+    return {
+        "groups": groups,
+        "total": total,
+        "offset": offset,
+        "has_more": has_more,
+    }
+
+
+def get_burst_groups(conn, folder_root: str) -> list[dict]:
+    return get_burst_groups_page(conn, folder_root, limit=None, offset=0)["groups"]
 
 
 def get_photo_by_id(conn, photo_id: int) -> dict | None:
@@ -257,35 +309,117 @@ def get_stats(conn, folder_root: str) -> dict:
     }
 
 
-def get_duplicate_groups(conn, folder_root: str) -> list[dict]:
-    groups = conn.execute(
+def get_duplicate_groups_page(
+    conn,
+    folder_root: str,
+    limit: int | None = None,
+    offset: int = 0,
+) -> dict:
+    summary = conn.execute(
         """
-        SELECT sha256, MAX(size) AS size FROM photos
+        SELECT
+            COUNT(*) AS total_groups,
+            COALESCE(SUM(cnt - 1), 0) AS extra_count,
+            COALESCE(SUM(max_size * (cnt - 1)), 0) AS wasted_bytes
+        FROM (
+            SELECT COUNT(*) AS cnt, MAX(size) AS max_size
+            FROM photos
+            WHERE folder_root = ? AND status != 'deleted' AND sha256 IS NOT NULL
+            GROUP BY sha256
+            HAVING COUNT(*) > 1
+        )
+        """,
+        (folder_root,),
+    ).fetchone()
+
+    total_groups = summary["total_groups"]
+    extra_count = summary["extra_count"]
+    wasted_bytes = summary["wasted_bytes"]
+
+    sql = """
+        SELECT sha256, MAX(size) AS size, MAX(size) * (COUNT(*) - 1) AS wasted
+        FROM photos
         WHERE folder_root = ? AND status != 'deleted' AND sha256 IS NOT NULL
         GROUP BY sha256
         HAVING COUNT(*) > 1
-        ORDER BY sha256
+        ORDER BY wasted DESC, sha256 ASC
+    """
+    params: list = [folder_root]
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+
+    group_rows = conn.execute(sql, params).fetchall()
+    hashes = [row["sha256"] for row in group_rows]
+    if not hashes:
+        return {
+            "groups": [],
+            "total_groups": total_groups,
+            "extra_count": extra_count,
+            "wasted_bytes": wasted_bytes,
+            "offset": offset,
+            "has_more": False,
+        }
+
+    placeholders = ",".join("?" for _ in hashes)
+    item_rows = conn.execute(
+        f"""
+        SELECT * FROM photos
+        WHERE folder_root = ? AND status != 'deleted' AND sha256 IN ({placeholders})
+        ORDER BY id ASC
         """,
-        (folder_root,),
+        [folder_root, *hashes],
     ).fetchall()
-    result = []
-    for group in groups:
-        items = conn.execute(
-            """
-            SELECT * FROM photos
-            WHERE folder_root = ? AND status != 'deleted' AND sha256 = ?
-            ORDER BY id ASC
-            """,
-            (folder_root, group["sha256"]),
-        ).fetchall()
-        result.append(
-            {
-                "sha256": group["sha256"],
-                "size": group["size"],
-                "items": [dict(item) for item in items],
-            }
+
+    grouped: dict[str, list[dict]] = {h: [] for h in hashes}
+    for item in item_rows:
+        grouped[item["sha256"]].append(dict(item))
+
+    groups = [
+        {
+            "sha256": row["sha256"],
+            "size": row["size"],
+            "wasted_bytes": row["wasted"],
+            "items": grouped[row["sha256"]],
+        }
+        for row in group_rows
+        if grouped[row["sha256"]]
+    ]
+    has_more = limit is not None and (offset + len(hashes) < total_groups)
+    return {
+        "groups": groups,
+        "total_groups": total_groups,
+        "extra_count": extra_count,
+        "wasted_bytes": wasted_bytes,
+        "offset": offset,
+        "has_more": has_more,
+    }
+
+
+def get_duplicate_groups(conn, folder_root: str) -> list[dict]:
+    return get_duplicate_groups_page(conn, folder_root, limit=None, offset=0)["groups"]
+
+
+def trash_all_duplicates(conn, folder_root: str) -> int:
+    now = time.time()
+    cur = conn.execute(
+        """
+        UPDATE photos
+        SET status = 'trash', decided_at = ?
+        WHERE id IN (
+            SELECT id FROM (
+                SELECT id, status,
+                       ROW_NUMBER() OVER (PARTITION BY sha256 ORDER BY id ASC) AS rn
+                FROM photos
+                WHERE folder_root = ? AND status != 'deleted' AND sha256 IS NOT NULL
+            )
+            WHERE rn > 1 AND status != 'trash'
         )
-    return result
+        """,
+        (now, folder_root),
+    )
+    conn.commit()
+    return cur.rowcount
 
 
 def mark_deleted(conn, photo_ids: list[int]) -> int:

@@ -5,6 +5,9 @@ const BATCH_SIZE = 60;
 const PRELOAD_AHEAD = 15;
 const LOW_WATER = 20;
 const GRID_PAGE = 60;
+const DUP_PAGE = 30;
+const BURST_PAGE = 25;
+const TRASH_PAGE = 60;
 
 const state = {
   folder: "",
@@ -22,9 +25,9 @@ const state = {
   staleTries: 0,
   siftLoading: false,
   grid: { filter: "all", search: "", searchTimer: null, items: [], offset: 0, hasMore: true, selected: new Set(), anchor: null, loading: false, token: 0 },
-  dup: { groups: [], loading: false, token: 0 },
-  burst: { groups: [], index: 0, loading: false, busy: false, undo: [], preloaded: new Set(), token: 0 },
-  trash: { items: [], loading: false, token: 0 },
+  dup: { groups: [], offset: 0, totalGroups: 0, extraCount: 0, wastedBytes: 0, hasMore: false, loading: false, token: 0 },
+  burst: { groups: [], total: 0, hasMore: false, index: 0, loading: false, fetchingMore: false, busy: false, undo: [], preloaded: new Set(), token: 0 },
+  trash: { items: [], offset: 0, hasMore: false, loading: false, token: 0 },
   lb: { list: [], index: 0, zoom: 1, panX: 0, panY: 0, panning: false, sx: 0, sy: 0, ox: 0, oy: 0, source: "grid", moved: false, deciding: false },
   modalOpen: false,
   update: { version: "1.0.0", checking: false, open: false, data: null },
@@ -207,7 +210,7 @@ function renderHeaderCounts() {
   $("badgeTrash").textContent = s.trash > 0 ? `${s.trash} · ${fmtReclaim(s.trashBytes)}` : "0";
   $("trashCount").textContent = s.trash;
   $("trashSize").textContent = fmtReclaim(s.trashBytes);
-  $("trashDuplicatesBtn").disabled = state.dup.groups.length === 0;
+  $("trashDuplicatesBtn").disabled = (state.dup.totalGroups || state.dup.groups.length) === 0;
 }
 
 async function refreshStats() {
@@ -241,9 +244,9 @@ function switchTab(tab) {
   if (!state.folder) return;
   if (tab === "sift") enterSift();
   if (tab === "bursts") loadBursts();
-  if (tab === "duplicates") loadDuplicates();
+  if (tab === "duplicates") loadDuplicates(true);
   if (tab === "grid") loadGrid(true);
-  if (tab === "trash") loadTrash();
+  if (tab === "trash") loadTrash(true);
 }
 
 function syncDock() {
@@ -340,7 +343,14 @@ async function scanFolder(folder) {
     state.grid.offset = 0;
     state.grid.hasMore = true;
     state.dup.groups = [];
+    state.dup.offset = 0;
+    state.dup.totalGroups = 0;
+    state.dup.extraCount = 0;
+    state.dup.wastedBytes = 0;
+    state.dup.hasMore = false;
     state.trash.items = [];
+    state.trash.offset = 0;
+    state.trash.hasMore = false;
     renderBursts();
     renderProgress({ stage: "scanning", current: 0, total: 0 });
     const status = await pollScanStatus();
@@ -379,9 +389,9 @@ async function loadFolder(folder) {
 async function reloadActiveTab() {
   if (state.tab === "sift") await enterSift();
   if (state.tab === "bursts") await loadBursts();
-  if (state.tab === "duplicates") await loadDuplicates();
+  if (state.tab === "duplicates") await loadDuplicates(true);
   if (state.tab === "grid") await loadGrid(true);
-  if (state.tab === "trash") await loadTrash();
+  if (state.tab === "trash") await loadTrash(true);
 }
 
 function preload(photo) {
@@ -681,8 +691,11 @@ function renderLbMeta() {
 function resetBurst() {
   const b = state.burst;
   b.groups = [];
+  b.total = 0;
+  b.hasMore = false;
   b.index = 0;
   b.loading = false;
+  b.fetchingMore = false;
   b.busy = false;
   b.undo = [];
   b.preloaded = new Set();
@@ -719,13 +732,17 @@ async function loadBursts() {
   }
   const token = ++b.token;
   b.loading = true;
+  b.fetchingMore = false;
   b.busy = false;
+  b.index = 0;
   renderBursts();
   try {
-    const data = await api(`/api/bursts?folder=${encodeURIComponent(state.folder)}`);
+    const data = await api(`/api/bursts?folder=${encodeURIComponent(state.folder)}&limit=${BURST_PAGE}&offset=0`);
     if (token !== b.token) return;
     const rawGroups = Array.isArray(data) ? data : (data.groups || []);
     b.groups = rawGroups.map(normalizeBurstGroup).filter((g) => g.items.length > 1);
+    b.total = typeof data.total === "number" ? data.total : b.groups.length;
+    b.hasMore = Boolean(data.has_more);
     if (b.index >= b.groups.length) b.index = 0;
     preloadBursts();
   } catch (err) {
@@ -739,10 +756,36 @@ async function loadBursts() {
   }
 }
 
+async function fetchMoreBursts() {
+  const b = state.burst;
+  if (!state.folder || !b.hasMore || b.fetchingMore || b.loading) return;
+  const token = b.token;
+  b.fetchingMore = true;
+  try {
+    const offset = b.groups.length;
+    const data = await api(`/api/bursts?folder=${encodeURIComponent(state.folder)}&limit=${BURST_PAGE}&offset=${offset}`);
+    if (token !== b.token) return;
+    const rawGroups = Array.isArray(data) ? data : (data.groups || []);
+    const existing = new Set(b.groups.map((g) => g.groupId));
+    const fresh = rawGroups
+      .map(normalizeBurstGroup)
+      .filter((g) => g.items.length > 1 && !existing.has(g.groupId));
+    b.groups.push(...fresh);
+    b.total = typeof data.total === "number" ? data.total : Math.max(b.total, b.groups.length);
+    b.hasMore = Boolean(data.has_more) && fresh.length > 0;
+    preloadBursts();
+    renderBursts();
+  } catch (err) {
+    if (token === b.token) b.hasMore = false;
+  } finally {
+    if (token === b.token) b.fetchingMore = false;
+  }
+}
+
 function burstCardMarkup(p, index) {
   const dims = p.width && p.height ? `${p.width} × ${p.height}` : "—";
   return `
-    <article class="burst-card glass" data-index="${index}" style="animation-delay:${Math.min(index, 8) * 35}ms">
+    <article class="burst-card" data-index="${index}" style="animation-delay:${Math.min(index, 8) * 25}ms">
       <div class="burst-thumb">
         <img src="${imgUrl(p.id, "preview")}" alt="${esc(p.name)}" draggable="false" onload="this.classList.add('loaded')" onerror="this.classList.add('loaded')">
         <span class="burst-key">${index + 1}</span>
@@ -763,7 +806,7 @@ function renderBursts() {
   const b = state.burst;
   const grid = $("burstGrid");
   const empty = $("burstEmpty");
-  const total = b.groups.length;
+  const total = Math.max(b.total, b.groups.length);
   const group = currentBurstGroup();
   const has = !!group;
   $("burstCounter").textContent = `Group ${has ? b.index + 1 : 0} / ${total}`;
@@ -815,10 +858,12 @@ async function burstApply(group, statusMap) {
     pushBurstUndo({ group, index, prev });
     const pos = b.groups.indexOf(group);
     if (pos >= 0) b.groups.splice(pos, 1);
+    b.total = Math.max(b.groups.length, state.stats.bursts);
     if (b.index >= b.groups.length) b.index = 0;
     b.busy = false;
     preloadBursts();
     renderBursts();
+    if (b.groups.length <= 5 && b.hasMore) fetchMoreBursts();
   } catch (err) {
     b.busy = false;
     renderBursts();
@@ -871,6 +916,7 @@ async function burstUndo() {
       b.groups.splice(at, 0, entry.group);
       b.index = at;
     }
+    b.total = Math.max(b.groups.length, state.stats.bursts);
     b.busy = false;
     preloadBursts();
     renderBursts();
@@ -921,28 +967,69 @@ function burstKey(event) {
   }
 }
 
-async function loadDuplicates() {
+function updateDupLoadMore(loading) {
+  const btn = $("dupLoadMore");
+  btn.hidden = !state.dup.hasMore || !state.folder;
+  btn.disabled = loading;
+  btn.textContent = loading ? "Loading…" : "Load More";
+}
+
+async function loadDuplicates(reset = true) {
+  const d = state.dup;
   if (!state.folder) {
-    state.dup.groups = [];
+    d.groups = [];
+    d.offset = 0;
+    d.totalGroups = 0;
+    d.extraCount = 0;
+    d.wastedBytes = 0;
+    d.hasMore = false;
     renderDuplicates();
     return;
   }
-  const token = ++state.dup.token;
-  state.dup.loading = true;
+  if (d.loading) {
+    if (!reset) return;
+    d.token += 1;
+    d.loading = false;
+  }
+  if (reset) {
+    d.groups = [];
+    d.offset = 0;
+    d.hasMore = true;
+    d.token += 1;
+  }
+  if (!d.hasMore) return;
+
+  const token = d.token;
+  d.loading = true;
+  updateDupLoadMore(true);
   try {
-    const data = await api(`/api/duplicates?folder=${encodeURIComponent(state.folder)}`);
-    if (token !== state.dup.token) return;
+    const data = await api(`/api/duplicates?folder=${encodeURIComponent(state.folder)}&limit=${DUP_PAGE}&offset=${d.offset}`);
+    if (token !== d.token) return;
     const rawGroups = Array.isArray(data) ? data : (data.groups || []);
-    state.dup.groups = rawGroups.map(normalizeGroup).filter((g) => g.items.length > 1);
-    state.stats.duplicates = state.dup.groups.length;
+    const pageGroups = rawGroups.map(normalizeGroup).filter((g) => g.items.length > 1);
+    const startFlatIdx = d.groups.reduce((sum, g) => sum + g.items.length, 0);
+    d.groups = reset ? pageGroups : d.groups.concat(pageGroups);
+    d.offset += rawGroups.length;
+    d.totalGroups = typeof data.total_groups === "number" ? data.total_groups : d.groups.length;
+    d.extraCount = typeof data.extra_count === "number"
+      ? data.extra_count
+      : d.groups.reduce((sum, g) => sum + Math.max(0, g.items.length - 1), 0);
+    d.wastedBytes = typeof data.wasted_bytes === "number"
+      ? data.wasted_bytes
+      : d.groups.reduce((sum, g) => sum + (g.wastedBytes || g.items.slice(1).reduce((s, p) => s + (p.size || 0), 0)), 0);
+    d.hasMore = Boolean(data.has_more);
+    state.stats.duplicates = d.totalGroups;
     renderHeaderCounts();
+    if (reset) renderDuplicates();
+    else appendDuplicateCards(pageGroups, startFlatIdx);
   } catch (err) {
-    if (token !== state.dup.token) return;
+    if (token !== d.token) return;
     toast(`Duplicates failed: ${err.message}`, "error");
+    if (reset) renderDuplicates();
   } finally {
-    if (token === state.dup.token) {
-      state.dup.loading = false;
-      renderDuplicates();
+    if (token === d.token) {
+      d.loading = false;
+      updateDupLoadMore(false);
     }
   }
 }
@@ -953,42 +1040,26 @@ function dupFlatList() {
   return flat;
 }
 
-function renderDuplicates() {
-  const list = $("dupList");
-  const empty = $("dupEmpty");
-  const groups = state.dup.groups;
-  const extra = groups.reduce((sum, g) => sum + Math.max(0, g.items.length - 1), 0);
-  const bytes = groups.reduce((sum, g) => sum + (g.wastedBytes || g.items.slice(1).reduce((s, p) => s + (p.size || 0), 0)), 0);
-
-  $("trashDuplicatesBtn").disabled = groups.length === 0 || state.dupBusy;
-  $("dupSummary").textContent = groups.length
-    ? `${groups.length} duplicate ${groups.length === 1 ? "set" : "sets"} · ${extra} extra ${extra === 1 ? "copy" : "copies"} · ${fmtBytes(bytes)} reclaimable`
-    : "Scan a folder to find identical images by SHA-256.";
-
-  if (!groups.length) {
-    list.innerHTML = "";
-    empty.hidden = false;
-    return;
-  }
-  empty.hidden = true;
-
-  list.innerHTML = groups.map((g, gi) => {
-    const cards = g.items.map((p, pi) => {
-      const idx = dupIndexLookup(groups, gi, pi);
-      const keepTag = pi === 0 ? `<span class="dup-keep-tag">Keep first</span>` : "";
-      return `
-        <button class="dup-item${pi === 0 ? " primary" : ""}" type="button" data-dup-flat="${idx}" title="${esc(p.path)}">
-          <span class="dup-thumb-wrap">
-            <img src="${imgUrl(p.id, "thumb")}" alt="${esc(p.name)}" loading="lazy" onload="this.classList.add('loaded')">
-            ${keepTag}
-          </span>
-          <span class="dup-path">${esc(p.path)}</span>
-          <span class="card-sub"><span>${esc(fmtBytes(p.size))}</span><span class="status-dot ${esc(p.status)}">${esc(p.status)}</span></span>
-        </button>`;
-    }).join("");
-    const wasted = g.wastedBytes || g.items.slice(1).reduce((s, p) => s + (p.size || 0), 0);
+function dupGroupMarkup(g, startFlatIdx) {
+  let flatIdx = startFlatIdx;
+  const cards = g.items.map((p, pi) => {
+    const idx = flatIdx++;
+    const keepTag = pi === 0 ? `<span class="dup-keep-tag">Keep first</span>` : "";
     return `
-      <article class="dup-card glass" style="animation-delay:${Math.min(gi, 8) * 35}ms">
+      <button class="dup-item${pi === 0 ? " primary" : ""}" type="button" data-dup-flat="${idx}" data-photo-id="${p.id}" title="${esc(p.path)}">
+        <span class="dup-thumb-wrap">
+          <img src="${imgUrl(p.id, "thumb")}" alt="${esc(p.name)}" loading="lazy" decoding="async" onload="this.classList.add('loaded')">
+          ${keepTag}
+        </span>
+        <span class="dup-path">${esc(p.path)}</span>
+        <span class="card-sub"><span>${esc(fmtBytes(p.size))}</span><span class="status-dot ${esc(p.status)}">${esc(p.status)}</span></span>
+      </button>`;
+  }).join("");
+  const wasted = g.wastedBytes || g.items.slice(1).reduce((s, p) => s + (p.size || 0), 0);
+  return {
+    nextFlatIdx: flatIdx,
+    html: `
+      <article class="dup-card">
         <div class="dup-head">
           <div class="dup-hash">
             <span class="dup-tag">${g.items.length} copies</span>
@@ -997,14 +1068,57 @@ function renderDuplicates() {
           <div class="dup-meta"><span>${esc(fmtBytes(wasted))} reclaimable</span></div>
         </div>
         <div class="dup-items">${cards}</div>
-      </article>`;
-  }).join("");
+      </article>`
+  };
 }
 
-function dupIndexLookup(groups, gi, pi) {
-  let idx = 0;
-  for (let i = 0; i < gi; i++) idx += groups[i].items.length;
-  return idx + pi;
+function renderDuplicates() {
+  const list = $("dupList");
+  const empty = $("dupEmpty");
+  const d = state.dup;
+  const groups = d.groups;
+  const totalGroups = d.totalGroups || groups.length;
+  const extra = d.extraCount || groups.reduce((sum, g) => sum + Math.max(0, g.items.length - 1), 0);
+  const bytes = d.wastedBytes || groups.reduce((sum, g) => sum + (g.wastedBytes || g.items.slice(1).reduce((s, p) => s + (p.size || 0), 0)), 0);
+
+  $("trashDuplicatesBtn").disabled = totalGroups === 0 || state.dupBusy;
+  $("dupSummary").textContent = totalGroups
+    ? `${totalGroups} duplicate ${totalGroups === 1 ? "set" : "sets"} · ${extra} extra ${extra === 1 ? "copy" : "copies"} · ${fmtBytes(bytes)} reclaimable`
+    : "Scan a folder to find identical images by SHA-256.";
+
+  if (!groups.length) {
+    list.innerHTML = "";
+    empty.hidden = !(!d.loading && !!state.folder);
+    updateDupLoadMore(d.loading);
+    return;
+  }
+  empty.hidden = true;
+
+  let flatIdx = 0;
+  const parts = [];
+  for (const g of groups) {
+    const res = dupGroupMarkup(g, flatIdx);
+    flatIdx = res.nextFlatIdx;
+    parts.push(res.html);
+  }
+  list.innerHTML = parts.join("");
+  updateDupLoadMore(d.loading);
+}
+
+function appendDuplicateCards(newGroups, startFlatIdx) {
+  const list = $("dupList");
+  let flatIdx = startFlatIdx;
+  const parts = [];
+  for (const g of newGroups) {
+    const res = dupGroupMarkup(g, flatIdx);
+    flatIdx = res.nextFlatIdx;
+    parts.push(res.html);
+  }
+  if (parts.length) {
+    list.insertAdjacentHTML("beforeend", parts.join(""));
+  }
+  $("dupEmpty").hidden = list.children.length > 0;
+  updateDupLoadMore(state.dup.loading);
 }
 
 function shortHash(sha) {
@@ -1015,34 +1129,27 @@ function shortHash(sha) {
 
 async function trashAllDuplicates() {
   if (!state.folder || state.dupBusy) return;
-  const ids = [];
-  state.dup.groups.forEach((g) => {
-    g.items.slice(1).forEach((p) => {
-      if (p.status !== "trash") ids.push(p.id);
-    });
-  });
-  if (!ids.length) {
-    toast("All duplicates are already in Trash");
-    return;
-  }
   state.dupBusy = true;
   $("trashDuplicatesBtn").disabled = true;
   $("trashDuplicatesBtn").textContent = "Moving…";
   try {
-    await decide(ids, "trash");
-    state.dup.groups.forEach((g) => g.items.forEach((p, i) => {
-      if (i > 0) p.status = "trash";
-    }));
-    state.undo = state.undo.filter((u) => !ids.includes(u.photo.id));
-    await loadDuplicates();
+    const result = await postJSON("/api/duplicates/trash-all", { folder_root: state.folder });
+    const moved = Number(result && result.moved_count) || 0;
+    if (result && result.stats) setStats(result.stats);
+    if (!moved) {
+      toast("All duplicates are already in Trash");
+      return;
+    }
+    state.undo = [];
+    await loadDuplicates(true);
     resetSift();
-    toast(`Moved ${ids.length} duplicates to Trash`, "success");
+    toast(`Moved ${moved} duplicates to Trash`, "success");
   } catch (err) {
     toast(`Failed: ${err.message}`, "error");
   } finally {
     state.dupBusy = false;
     $("trashDuplicatesBtn").textContent = "Trash All Duplicates (Keep First)";
-    renderDuplicates();
+    $("trashDuplicatesBtn").disabled = (state.dup.totalGroups || state.dup.groups.length) === 0;
   }
 }
 
@@ -1093,11 +1200,12 @@ async function loadGrid(reset) {
   } catch (err) {
     if (token !== g.token) return;
     toast(`Grid failed: ${err.message}`, "error");
+    if (reset) renderGrid();
   } finally {
     if (token === g.token) {
       g.loading = false;
       updateLoadMore(false);
-      if (reset) renderGrid();
+      $("gridEmpty").hidden = !(state.folder && g.items.length === 0);
     }
   }
 }
@@ -1119,9 +1227,9 @@ function cardMarkup(p, index, selectable) {
     ? `<span class="card-check" data-check="1" role="checkbox" aria-checked="${selected}" aria-label="Select ${esc(p.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg></span>`
     : "";
   return `
-    <div class="card${selected ? " selected" : ""}" data-id="${p.id}" data-index="${index}" tabindex="0" style="animation-delay:${Math.min(index % 24, 12) * 25}ms">
+    <div class="card${selected ? " selected" : ""}" data-id="${p.id}" data-index="${index}" tabindex="0">
       <div class="card-thumb">
-        <img data-src="${imgUrl(p.id, "thumb")}" alt="${esc(p.name)}" loading="lazy" draggable="false">
+        <img data-src="${imgUrl(p.id, "thumb")}" alt="${esc(p.name)}" loading="lazy" decoding="async" draggable="false">
         ${check}
         <button class="card-zoom" type="button" data-zoom-open="1" aria-label="Inspect ${esc(p.name)}" title="Inspect">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"></circle><path d="M20 20l-4.2-4.2M11 8.5v5M8.5 11h5"></path></svg>
@@ -1172,14 +1280,28 @@ function appendGridCards(items, startIndex) {
   $("gridEmpty").hidden = wrap.children.length > 0;
 }
 
-function refreshSelectionUI() {
+function refreshSelectionUI(changedIds) {
   const ids = state.grid.selected;
-  document.querySelectorAll("#gridWrap .card").forEach((card) => {
-    const on = ids.has(Number(card.dataset.id));
-    card.classList.toggle("selected", on);
-    const check = card.querySelector(".card-check");
-    if (check) check.setAttribute("aria-checked", String(on));
-  });
+  if (changedIds && changedIds.length) {
+    const wrap = $("gridWrap");
+    for (const id of changedIds) {
+      const card = wrap.querySelector(`.card[data-id="${id}"]`);
+      if (!card) continue;
+      const on = ids.has(id);
+      card.classList.toggle("selected", on);
+      const check = card.querySelector(".card-check");
+      if (check) check.setAttribute("aria-checked", String(on));
+    }
+  } else {
+    document.querySelectorAll("#gridWrap .card.selected").forEach((card) => {
+      const on = ids.has(Number(card.dataset.id));
+      if (!on) {
+        card.classList.remove("selected");
+        const check = card.querySelector(".card-check");
+        if (check) check.setAttribute("aria-checked", "false");
+      }
+    });
+  }
   $("selectCount").textContent = `${ids.size} selected`;
   syncDock();
 }
@@ -1195,20 +1317,25 @@ function onGridClick(event) {
   }
   const g = state.grid;
   const check = event.target.closest(".card-check");
+  const changed = [];
 
   if (event.shiftKey && g.anchor != null) {
     const from = Math.min(g.anchor, index);
     const to = Math.max(g.anchor, index);
     for (let i = from; i <= to; i++) {
-      if (g.items[i]) g.selected.add(g.items[i].id);
+      if (g.items[i]) {
+        g.selected.add(g.items[i].id);
+        changed.push(g.items[i].id);
+      }
     }
   } else {
     if (g.selected.has(id)) g.selected.delete(id);
     else g.selected.add(id);
+    changed.push(id);
     g.anchor = index;
   }
   if (check && event.shiftKey) event.preventDefault();
-  refreshSelectionUI();
+  refreshSelectionUI(changed);
 }
 
 function onGridDblClick(event) {
@@ -1254,34 +1381,73 @@ async function gridBulk(status) {
   }
 }
 
-async function loadTrash() {
+function updateTrashLoadMore(loading) {
+  const btn = $("trashLoadMore");
+  btn.hidden = !state.trash.hasMore || !state.folder;
+  btn.disabled = loading;
+  btn.textContent = loading ? "Loading…" : "Load More";
+}
+
+function trashCardMarkup(p, index) {
+  const base = cardMarkup(p, index, false);
+  return base.replace(
+    '<div class="card-thumb">',
+    `<button class="restore-pill" type="button" data-restore="${p.id}" title="Restore to Keep"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"></path><path d="M4 9h10a6 6 0 010 12h-3"></path></svg>Restore</button><div class="card-thumb">`
+  );
+}
+
+async function loadTrash(reset = true) {
+  const t = state.trash;
   if (!state.folder) {
-    state.trash.items = [];
+    t.items = [];
+    t.offset = 0;
+    t.hasMore = false;
     renderTrash();
     return;
   }
-  const token = ++state.trash.token;
-  state.trash.loading = true;
+  if (t.loading) {
+    if (!reset) return;
+    t.token += 1;
+    t.loading = false;
+  }
+  if (reset) {
+    t.items = [];
+    t.offset = 0;
+    t.hasMore = true;
+    t.token += 1;
+  }
+  if (!t.hasMore) return;
+
+  const token = t.token;
+  t.loading = true;
+  updateTrashLoadMore(true);
   try {
-    const [data] = await Promise.all([
-      api(`/api/photos?folder=${encodeURIComponent(state.folder)}&status=trash&limit=1000&offset=0`),
-      refreshStats()
-    ]);
-    if (token !== state.trash.token) return;
-    state.trash.items = (data.items || []).map(normalizePhoto).filter((p) => p && p.id != null);
+    const reqs = [
+      api(`/api/photos?folder=${encodeURIComponent(state.folder)}&status=trash&limit=${TRASH_PAGE}&offset=${t.offset}`)
+    ];
+    if (reset) reqs.push(refreshStats());
+    const [data] = await Promise.all(reqs);
+    if (token !== t.token) return;
+    const pageItems = (data.items || []).map(normalizePhoto).filter((p) => p && p.id != null);
+    const startIndex = t.items.length;
+    t.items = reset ? pageItems : t.items.concat(pageItems);
+    t.offset = t.items.length;
+    t.hasMore = pageItems.length === TRASH_PAGE && (state.stats.trash === 0 || t.items.length < state.stats.trash);
+    if (reset) renderTrash();
+    else appendTrashCards(pageItems, startIndex);
   } catch (err) {
-    if (token !== state.trash.token) return;
+    if (token !== t.token) return;
     toast(`Trash failed: ${err.message}`, "error");
+    if (reset) renderTrash();
   } finally {
-    if (token === state.trash.token) {
-      state.trash.loading = false;
-      renderTrash();
+    if (token === t.token) {
+      t.loading = false;
+      updateTrashLoadMore(false);
     }
   }
 }
 
-function renderTrash() {
-  const wrap = $("trashWrap");
+function updateTrashSummary() {
   const items = state.trash.items;
   const count = state.stats.trash > 0 ? state.stats.trash : items.length;
   const bytes = state.stats.trashBytes > 0
@@ -1291,17 +1457,25 @@ function renderTrash() {
   $("trashSize").textContent = `${fmtReclaim(bytes)} reclaimable`;
   $("emptyTrashBtn").disabled = count === 0;
   $("trashEmpty").hidden = !(count === 0 && !!state.folder);
-  wrap.innerHTML = items.map((p, i) => {
-    const base = cardMarkup(p, i, false);
-    return base.replace(
-      '<div class="card-thumb">',
-      `<button class="restore-pill" type="button" data-restore="${p.id}" title="Restore to Keep"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"></path><path d="M4 9h10a6 6 0 010 12h-3"></path></svg>Restore</button><div class="card-thumb">`
-    ).replace(
-      `<button class="card-zoom" type="button" data-zoom-open="1" aria-label="Inspect ${esc(p.name)}" title="Inspect">`,
-      `<button class="card-zoom" type="button" data-zoom-open="1" aria-label="Inspect ${esc(p.name)}" title="Inspect">`
-    );
-  }).join("");
+}
+
+function renderTrash() {
+  const wrap = $("trashWrap");
+  const items = state.trash.items;
+  updateTrashSummary();
+  wrap.innerHTML = items.map((p, i) => trashCardMarkup(p, i)).join("");
   hydrateThumbs(wrap);
+  updateTrashLoadMore(state.trash.loading);
+}
+
+function appendTrashCards(items, startIndex) {
+  const wrap = $("trashWrap");
+  const frag = document.createElement("div");
+  frag.innerHTML = items.map((p, i) => trashCardMarkup(p, startIndex + i)).join("");
+  Array.from(frag.children).forEach((n) => wrap.appendChild(n));
+  hydrateThumbs(wrap);
+  updateTrashSummary();
+  updateTrashLoadMore(state.trash.loading);
 }
 
 function onTrashClick(event) {
@@ -1313,7 +1487,9 @@ function onTrashClick(event) {
   }
   const card = event.target.closest(".card");
   if (!card) return;
-  openLightbox(Number(card.dataset.index), "trash");
+  const id = Number(card.dataset.id);
+  const idx = state.trash.items.findIndex((p) => p.id === id);
+  if (idx >= 0) openLightbox(idx, "trash");
 }
 
 async function restoreFromTrash(id) {
@@ -1323,8 +1499,12 @@ async function restoreFromTrash(id) {
     await decide(id, "keep");
     item.status = "keep";
     state.trash.items = state.trash.items.filter((p) => p.id !== id);
+    state.trash.offset = state.trash.items.length;
     state.lb.list = state.lb.list.filter((p) => p.id !== id);
-    renderTrash();
+    const card = $("trashWrap").querySelector(`.card[data-id="${id}"]`);
+    if (card) card.remove();
+    updateTrashSummary();
+    updateTrashLoadMore(state.trash.loading);
     if (state.grid.items.length) {
       const local = state.grid.items.find((p) => p.id === id);
       if (local) local.status = "keep";
@@ -1371,6 +1551,8 @@ async function confirmEmptyTrash() {
     const freed = Number(result.freed_bytes) || 0;
     const errors = Array.isArray(result.errors) ? result.errors : [];
     state.trash.items = [];
+    state.trash.offset = 0;
+    state.trash.hasMore = false;
     state.undo = [];
     closeTrashModal();
     await refreshStats();
@@ -1550,8 +1732,29 @@ function applyLocalStatus(id, status) {
       refillQueue().then(renderSift);
     }
   }
-  if (state.tab === "grid" && state.folder && state.lb.source === "grid") renderGrid();
-  if (state.tab === "duplicates" && state.folder) renderDuplicates();
+  if (state.tab === "grid" && state.folder && state.lb.source === "grid") {
+    const gridCard = $("gridWrap").querySelector(`.card[data-id="${id}"]`);
+    if (gridCard) {
+      if (g.filter !== "all" && g.filter !== status) {
+        gridCard.remove();
+        $("gridWrap").querySelectorAll(".card").forEach((c, idx) => { c.dataset.index = String(idx); });
+        $("gridEmpty").hidden = $("gridWrap").children.length > 0;
+      } else {
+        const dot = gridCard.querySelector(".status-dot");
+        if (dot) {
+          dot.className = `status-dot ${status}`;
+          dot.textContent = statusLabel(status);
+        }
+      }
+    }
+  }
+  if (state.tab === "duplicates" && state.folder) {
+    const dupEl = $("dupList").querySelector(`.dup-item[data-photo-id="${id}"] .status-dot`);
+    if (dupEl) {
+      dupEl.className = `status-dot ${status}`;
+      dupEl.textContent = status;
+    }
+  }
 }
 
 async function lbAction(status) {
@@ -1582,7 +1785,13 @@ async function lbAction(status) {
     const removeFromList = lb.source === "trash" && status === "keep";
     if (removeFromList) {
       state.trash.items = state.trash.items.filter((p) => p.id !== photo.id);
-      if (state.tab === "trash") renderTrash();
+      state.trash.offset = state.trash.items.length;
+      if (state.tab === "trash") {
+        const card = $("trashWrap").querySelector(`.card[data-id="${photo.id}"]`);
+        if (card) card.remove();
+        updateTrashSummary();
+        updateTrashLoadMore(state.trash.loading);
+      }
     }
     const gridDrops = lb.source === "grid" && state.grid.filter !== "all" && state.grid.filter !== status;
     if (gridDrops) {
@@ -2003,9 +2212,11 @@ function bindEvents() {
     if (!item) return;
     openLightbox(Number(item.dataset.dupFlat), "dup");
   });
+  $("dupLoadMore").addEventListener("click", () => loadDuplicates(false));
   $("trashDuplicatesBtn").addEventListener("click", trashAllDuplicates);
 
   $("trashWrap").addEventListener("click", onTrashClick);
+  $("trashLoadMore").addEventListener("click", () => loadTrash(false));
   $("emptyTrashBtn").addEventListener("click", openTrashModal);
   $("modalCancel").addEventListener("click", closeTrashModal);
   $("modalConfirm").addEventListener("click", confirmEmptyTrash);

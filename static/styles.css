@@ -1086,9 +1086,11 @@ svg {
   gap: 10px;
   padding: 10px;
   border-radius: 22px;
-  background: var(--glass);
-  animation: panelIn 0.45s var(--spring) both;
-  transition: transform 0.4s var(--spring), border-color 0.4s var(--spring), box-shadow 0.4s var(--spring);
+  background: var(--glass-solid);
+  border: 1px solid var(--hairline);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
+  animation: panelIn 0.35s var(--spring) both;
+  transition: transform 0.3s var(--spring), border-color 0.3s var(--spring), box-shadow 0.3s var(--spring);
 }
 
 .burst-card:hover {
@@ -1228,7 +1230,12 @@ svg {
 .dup-card {
   border-radius: 22px;
   padding: 18px;
-  animation: panelIn 0.5s var(--spring) both;
+  background: var(--glass-solid);
+  border: 1px solid var(--hairline);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
+  content-visibility: auto;
+  contain-intrinsic-size: 1px 280px;
+  animation: panelIn 0.35s var(--spring) both;
 }
 
 .dup-head {
@@ -1336,11 +1343,9 @@ svg {
   text-transform: uppercase;
   padding: 4px 9px;
   border-radius: 9999px;
-  background: rgba(6, 24, 19, 0.82);
+  background: rgba(6, 24, 19, 0.9);
   color: var(--emerald);
   border: 1px solid rgba(52, 211, 153, 0.35);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
 }
 
 .dup-path {
@@ -1459,12 +1464,13 @@ svg {
   position: relative;
   border-radius: 22px;
   overflow: hidden;
-  background: var(--glass);
+  background: var(--glass-solid);
   border: 1px solid var(--hairline);
-  transition: transform 0.4s var(--spring), border-color 0.4s var(--spring), box-shadow 0.4s var(--spring);
+  content-visibility: auto;
+  contain-intrinsic-size: 210px 236px;
+  transition: transform 0.3s var(--spring), border-color 0.3s var(--spring), box-shadow 0.3s var(--spring);
   cursor: pointer;
   user-select: none;
-  animation: panelIn 0.45s var(--spring) both;
 }
 
 .card:hover {
@@ -1512,13 +1518,11 @@ svg {
   height: 24px;
   border-radius: 50%;
   border: 1.5px solid rgba(255, 255, 255, 0.55);
-  background: rgba(11, 13, 18, 0.5);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: rgba(11, 13, 18, 0.72);
   display: grid;
   place-items: center;
   color: transparent;
-  transition: background 0.3s var(--spring), border-color 0.3s var(--spring), color 0.3s var(--spring), transform 0.3s var(--spring);
+  transition: background 0.25s var(--spring), border-color 0.25s var(--spring), color 0.25s var(--spring), transform 0.25s var(--spring);
   opacity: 0;
 }
 
@@ -1548,14 +1552,12 @@ svg {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: rgba(11, 13, 18, 0.62);
+  background: rgba(11, 13, 18, 0.76);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--text);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
   opacity: 0;
   transform: scale(0.9);
-  transition: opacity 0.3s var(--spring), transform 0.3s var(--spring), background 0.3s var(--spring), color 0.3s var(--spring);
+  transition: opacity 0.25s var(--spring), transform 0.25s var(--spring), background 0.25s var(--spring), color 0.25s var(--spring);
 }
 
 .card:hover .card-zoom,
