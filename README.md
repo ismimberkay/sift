@@ -1,8 +1,10 @@
 # Sift
 
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](#installation--usage)
-[![Local-Only](https://img.shields.io/badge/Local--Only-127.0.0.1-10B981)](#data--privacy)
-[![Release v0.2.0](https://img.shields.io/badge/Release-v0.2.0-2563EB)](#installation--usage)
+[![CI](https://github.com/ismimberkay/sift/actions/workflows/ci.yml/badge.svg)](https://github.com/ismimberkay/sift/actions/workflows/ci.yml)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#installation--usage)
+[![Local-First](https://img.shields.io/badge/Storage-Local--First-10B981?style=flat-square)](#data--privacy)
+[![Version: v0.2.0](https://img.shields.io/badge/Version-v0.2.0-2563EB?style=flat-square)](https://github.com/ismimberkay/sift/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-475569?style=flat-square)](#license)
 
 <p align="center">
   <a href="https://berkaymanci.cloud/"><img src="https://img.shields.io/badge/WEB-berkaymanci.cloud-0F172A?style=for-the-badge&labelColor=1E293B" alt="berkaymanci.cloud" /></a>
@@ -20,7 +22,7 @@ Sift runs a local **FastAPI** server with **SQLite** storage and a vanilla **HTM
 ## Quick Navigation
 
 **For Users:** [Why This App?](#why-this-app) · [Installation & Usage](#installation--usage) · [Features](#features) · [Data & Privacy](#data--privacy) · [Known Limitations](#known-limitations)  
-**For Developers:** [Development](#development) · [Features](#features) · [Known Limitations](#known-limitations)
+**For Developers:** [Development](#development) · [Features](#features) · [Known Limitations](#known-limitations) · [License](#license)
 
 ---
 
@@ -84,13 +86,14 @@ Then open `http://127.0.0.1:8765`.
 
 ## Data & Privacy
 
-All indexing, hashing, image rendering, and database writes happen locally on `127.0.0.1`. No photos, filenames, metadata, or telemetry are sent to external servers. The app works completely offline (the only external request in `index.html` is the Inter webfont stylesheet from Google Fonts, which falls back to system fonts offline).
+All indexing, hashing, image rendering, and database writes happen locally on `127.0.0.1`. No photos, filenames, metadata, or telemetry are sent to external servers. Sift works completely offline with zero background network traffic; it contacts `api.github.com` only when you explicitly trigger a manual update check (and `index.html` links the optional Inter webfont stylesheet from Google Fonts, falling back cleanly to system fonts offline).
 
 | Source | Data Provided | Cache TTL |
 | :--- | :--- | :--- |
 | **Local filesystem** | Image files, file size, `mtime`, EXIF dates/dimensions | Persisted in `sift.db` until rescanned or deleted |
 | **`.sift_cache/`** | 420×420 JPEG thumbnails (`{photo_id}_{mtime}.jpg`) | Disk-persisted; deleted when emptied from Trash (`Cache-Control: max-age=86400`) |
 | **In-memory LRU** | 1800×1800 JPEG previews (`maxsize=96`) | Process lifetime (`Cache-Control: max-age=86400`) |
+| **GitHub Releases API** (`api.github.com/repos/ismimberkay/sift/releases/latest`) | Latest release tag and notes only on manual update check (`8 s` timeout, `512 KB` response cap; release URLs allowlisted to `https://github.com/ismimberkay/sift/releases/*`) | None (fetched on demand only) |
 
 | Permission | Why it is needed |
 | :--- | :--- |
@@ -146,3 +149,9 @@ sift/
 * **Local-only server:** The server has no authentication and binds only to `127.0.0.1`; do not expose it to untrusted networks.
 * **Stale cache cleanup:** Cached thumbnails in `.sift_cache` are only deleted when files are removed through the Trash view; files deleted outside Sift can leave stale cache entries.
 * **Disk-bound large scans:** Very large folders depend on local disk I/O for hashing and EXIF extraction; scan progress updates at most every 100 items per stage.
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
