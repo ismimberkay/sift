@@ -5,7 +5,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "0.2.0"
 DEFAULT_GITHUB_REPO = "ismimberkay/sift"
 REQUEST_TIMEOUT = 8
 MAX_RESPONSE_BYTES = 512 * 1024
