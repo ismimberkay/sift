@@ -3,7 +3,7 @@
 [![CI](https://github.com/ismimberkay/sift/actions/workflows/ci.yml/badge.svg)](https://github.com/ismimberkay/sift/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#installation--usage)
 [![Local-First](https://img.shields.io/badge/Storage-Local--First-10B981?style=flat-square)](#data--privacy)
-[![Version: v0.2.0](https://img.shields.io/badge/Version-v0.2.0-2563EB?style=flat-square)](https://github.com/ismimberkay/sift/releases/latest)
+[![Version: v0.2.1](https://img.shields.io/badge/Version-v0.2.1-2563EB?style=flat-square)](https://github.com/ismimberkay/sift/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-475569?style=flat-square)](#license)
 
 <p align="center">
